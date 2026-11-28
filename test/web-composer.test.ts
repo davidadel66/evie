@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { ATTACHMENT_LIMIT } from "../src/core/types.ts"
-import { attachable, CHIP, choiceAt, commandIn, confirmsInput, contextMeter, earlierMessages, mentionAt, menuKey, NO_HISTORY, offered, partsOf, pickFile, primaryOf, rankCommands, rankFiles, recallStep, recorded, redone, replaced, shownOf, slashAt, sliceOf, textOf, undone, type Part } from "../web/src/composer.ts"
+import { attachable, CHIP, choiceAt, choiceKey, commandIn, confirmsInput, contextMeter, earlierMessages, mentionAt, menuKey, NO_HISTORY, partsOf, pickFile, primaryOf, rankCommands, rankFiles, recallStep, recorded, redone, replaced, shownOf, slashAt, slashItems, sliceOf, textOf, undone, type Part } from "../web/src/composer.ts"
 
 // The message box's rules, apart from its screen: the menu a slash opens,
 // and how it is filtered and ranked as the owner types.
@@ -30,9 +30,26 @@ test("a slash at the start of a word, up to the caret, opens the menu with what 
   expect(slashAt("", 0)).toBeUndefined()
 })
 
-test("at the start of a message the menu offers the model and every command and skill; in the middle of one, the model and the skills, which a message can name", () => {
-  expect(names(offered(COMMANDS, true))).toEqual(["model", "skills", "mode", "compact", "jobs", "release-notes", "unmodelled"])
-  expect(names(offered(COMMANDS, false))).toEqual(["model", "release-notes", "unmodelled"])
+test("at the start of a message the menu offers the model and every command and skill; in the middle of one, the model and the skills, which a message can name, by the start of their names", () => {
+  expect(names(slashItems(COMMANDS, { query: "", first: true }))).toEqual(["model", "skills", "mode", "compact", "jobs", "release-notes", "unmodelled"])
+  expect(names(slashItems(COMMANDS, { query: "", first: false }))).toEqual(["model", "release-notes", "unmodelled"])
+  expect(names(slashItems(COMMANDS, { query: "mod", first: true }))).toEqual(["mode", "model", "unmodelled"])
+  // In the middle of a message, a path such as /notes or /etc is not taken for a skill whose name only has it.
+  expect(names(slashItems(COMMANDS, { query: "mod", first: false }))).toEqual(["model"])
+  expect(names(slashItems(COMMANDS, { query: "notes", first: false }))).toEqual([])
+  expect(names(slashItems(COMMANDS, { query: "Rel", first: false }))).toEqual(["release-notes"])
+})
+
+test("in the menu of a command's choices, Enter with no row highlighted runs the command as typed when nothing, or a whole choice, has been typed, and otherwise picks as in the menu of commands", () => {
+  const modes = ["read-only", "manual", "auto"]
+  // /mode alone shows the mode, and /mode auto typed out runs at once.
+  expect(choiceKey("Enter", undefined, modes, "")).toBeUndefined()
+  expect(choiceKey("Enter", undefined, ["auto"], "auto")).toBeUndefined()
+  expect(choiceKey("Enter", undefined, ["auto", "manual"], "a")).toEqual({ pick: 0 })
+  expect(choiceKey("Enter", 2, modes, "")).toEqual({ pick: 2 })
+  expect(choiceKey("Tab", undefined, modes, "")).toEqual({ pick: 0 })
+  expect(choiceKey("ArrowDown", undefined, modes, "")).toEqual({ highlight: 0 })
+  expect(choiceKey("Escape", undefined, modes, "")).toEqual({ close: true })
 })
 
 test("after a command's name and a space, the word the caret is in is a choice for it, to the word's end; anywhere else it is not", () => {

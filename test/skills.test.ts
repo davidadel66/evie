@@ -150,6 +150,34 @@ test("messages sent one after another arrive in that order, though the first nam
   expect(said).toEqual(["follow /release", "and be quick"])
 })
 
+test("a skill started with a slash just after a message that names another goes ahead of its own message, not the earlier one", async () => {
+  const { run, mine, slash } = await start([{ text: ["Deploying."] }, { text: ["Releasing."] }])
+  await writeSkill(mine, "release", RELEASE)
+  await writeSkill(mine, "deploy", "---\ndescription: How to deploy.\n---\nRun the deploy script.\n")
+
+  const sent = run.evie.send({ type: "send_message", session: run.session, text: "follow /deploy" })
+  await slash("release", "ship it")
+  await sent
+  const said = (text: string) => stored(run.events).some((event) => event.type === "user_message" && event.body.text === text)
+  while (!said("ship it")) await new Promise<void>((resolve) => { const stop = run.evie.subscribe(() => { stop(); resolve() }) })
+
+  const order = stored(run.events).flatMap((event) =>
+    event.type === "user_message" ? [event.body.text] : event.type === "note" ? [/The skill "(\w+)"/.exec(String(event.body.text))![1]!] : [],
+  )
+  expect(order).toEqual(["deploy", "follow /deploy", "release", "ship it"])
+})
+
+test("a message naming a skill is not added to a session deleted while the skill was read", async () => {
+  const { run, mine } = await start([])
+  await writeSkill(mine, "release", RELEASE)
+
+  const sent = run.evie.send({ type: "send_message", session: run.session, text: "follow /release" })
+  await run.evie.send({ type: "delete_session", session: run.session })
+
+  await expect(sent).rejects.toThrow("is not open")
+  expect(stored(run.events).filter((event) => event.type === "note" || event.type === "user_message")).toEqual([])
+})
+
 test("a skill started with nothing typed after its name is still started", async () => {
   const { run, model, mine, slash } = await start([{ text: ["Starting the release."] }])
   await writeSkill(mine, "release", RELEASE)

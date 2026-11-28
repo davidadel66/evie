@@ -29,13 +29,17 @@ export function slashAt(text: string, caret: number): { from: number; query: str
   return { from, query, first: text.slice(0, from).trim() === "" }
 }
 
-// What the menu a slash opens offers, of the commands the session lists:
-// at the start of a message, the model and every command and skill, which
-// can be run there; in the middle of one, the model and the names commands
-// cover, such as the owner's skills, which a message can name, as
-// "then follow /release". A command runs only as a message of its own.
-export function offered(listed: readonly MenuItem[], first: boolean): MenuItem[] {
-  return [MODEL, ...listed.filter((item) => item.name !== MODEL.name && (first || item.kind !== undefined))]
+// What the menu a slash opens offers, of the commands the session lists,
+// ranked as typed. At the start of a message: the model and every command
+// and skill, which can be run there. In the middle of one: the model and
+// the names commands cover, such as the owner's skills, which a message
+// can mention, as in "then follow /release", since a command runs only as
+// a message of its own; and only those whose name starts with what was
+// typed, so that a path such as /etc is not taken for a skill named sketch.
+export function slashItems(listed: readonly MenuItem[], slash: { query: string; first: boolean }): MenuItem[] {
+  const offered = [MODEL, ...listed.filter((item) => item.name !== MODEL.name && (slash.first || item.kind !== undefined))]
+  const ranked = rankCommands(offered, slash.query)
+  return slash.first ? ranked : ranked.filter((item) => item.name.toLowerCase().startsWith(slash.query.trim().toLowerCase()))
 }
 
 // The word after a command's name, when the box up to the caret is the
@@ -87,6 +91,15 @@ export function menuKey(key: string, highlighted: number | undefined, count: num
   if (key === "ArrowUp") return { highlight: highlighted === undefined ? count - 1 : (highlighted - 1 + count) % count }
   if (key === "Enter" || key === "Tab") return { pick: highlighted ?? 0 }
   return undefined
+}
+
+// What a key does in the menu of a command's choices: as in the menu of
+// commands, but for Enter with no row highlighted when nothing has been
+// typed, or a whole choice has, which is left to the box to send: /mode
+// alone shows the mode, and /mode auto typed out runs at once.
+export function choiceKey(key: string, highlighted: number | undefined, shown: readonly string[], typed: string): MenuMove | undefined {
+  if (key === "Enter" && highlighted === undefined && (typed === "" || shown.includes(typed))) return undefined
+  return menuKey(key, highlighted, shown.length)
 }
 
 // The command a message is, when it is a slash and a plain word, such as

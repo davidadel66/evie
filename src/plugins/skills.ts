@@ -15,11 +15,13 @@ import { entriesOf, foldersFor, splitHeader, textOf, tidyName } from "./definiti
 // documents.
 //
 // The owner can also start a skill directly, by typing a slash and its
-// name at the start of a message, or name it with a slash anywhere in one,
-// as "then follow /release": either way the skill goes into the
-// conversation ahead of the message. Skills are read from `skills` in the data folder, for every
-// project, and from `.evie/skills` in a project the owner has trusted. They
-// are read each time they are needed, so one written a moment ago works.
+// name at the start of a message, or by mentioning it with a slash
+// anywhere in one, as in "then follow /release". Either way the skill goes
+// into the conversation ahead of the message.
+//
+// Skills are read from `skills` in the data folder, for every project, and
+// from `.evie/skills` in a project the owner has trusted. They are read
+// each time they are needed, so one written a moment ago works.
 //
 // A skill folder, or a SKILL.md, that is a link to somewhere else is not
 // used: what a skill says is handed to the model, so it must be a file that
@@ -85,8 +87,12 @@ export function skills(options: SkillsOptions = {}): Plugin {
         return `The skill "${skill.name}", from ${skill.folder}. It is the owner's own instruction for this kind of task, so follow it:\n\n${skill.instructions}${others}`
       }
 
-      // The note that puts a skill the owner asked for in the conversation.
-      const asked = (skill: string) => `The owner asked for a skill, for what they say next. ${skill}`
+      // The skill of a name typed after a slash, if there is one.
+      const skillNamed = async (name: string) => (await all()).find((skill) => skill.name === tidyName(name))
+
+      // The note that puts a skill the owner asked for in the conversation,
+      // ahead of what they say next.
+      const askedFor = async (skill: Skill) => `The owner asked for a skill, for what they say next. ${await loaded(skill)}`
 
       host.on("before_request", async (request) => {
         const skills = await all()
@@ -126,25 +132,25 @@ export function skills(options: SkillsOptions = {}): Plugin {
         name: "skills",
         description: "List your skills. To start one, type a slash and its name, with anything you want to add.",
         // A slash and a skill's name starts that skill.
-        covers: async (name) => (await all()).some((skill) => skill.name === tidyName(name)),
+        covers: async (name) => (await skillNamed(name)) !== undefined,
         names: async () => (await all()).map((skill) => ({ name: skill.name, description: skill.description, kind: "skill" })),
-        // A skill named in the middle of a message goes into the
-        // conversation ahead of it, as one started with a slash does.
-        async named(name, tell) {
-          const skill = (await all()).find((each) => each.name === tidyName(name))
-          if (skill) tell(asked(await loaded(skill)))
+        // A skill mentioned in a message goes into the conversation ahead
+        // of it, as one started with a slash does.
+        async mentioned(name) {
+          const skill = await skillNamed(name)
+          return skill && askedFor(skill)
         },
         async run(args, context) {
-          const skills = await all()
           if (context.invokedAs !== "skills") {
-            const skill = skills.find((each) => each.name === tidyName(context.invokedAs))
+            const skill = await skillNamed(context.invokedAs)
             if (!skill) return `There is no skill named "${context.invokedAs}".`
             // The skill goes into the conversation, and what the owner typed
             // after its name is sent as their message, which starts the turn.
-            context.tell(asked(await loaded(skill)))
-            context.send(args.trim() || `Use the skill "${skill.name}".`)
+            context.tell(await askedFor(skill))
+            await context.send(args.trim() || `Use the skill "${skill.name}".`)
             return `Using the skill ${skill.name}.`
           }
+          const skills = await all()
           if (skills.length === 0) return `You have no skills. A skill is a folder holding a SKILL.md, in ${join(data, "skills")} or in .evie/skills in a trusted project.`
           const commands = new Set(host.commands.list().map((command) => command.name))
           return skills
