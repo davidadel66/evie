@@ -473,8 +473,9 @@ export type SlashContext = {
   // command covers it.
   invokedAs: string
   // Sends a message to the session as if the owner had typed it, which
-  // starts a turn.
-  send(text: string): void
+  // starts a turn. It settles once the message is on its way, or fails,
+  // saying why it could not be sent.
+  send(text: string): Promise<void>
 }
 
 // A command the owner types in a client, starting with a slash. It runs at
@@ -492,7 +493,18 @@ export type SlashCommand = {
   // the commands, such as in a menu. `kind` is a word for what they are,
   // such as "skill".
   names?(): Promise<readonly { name: string; description: string; kind?: string }[]>
+  // A note to put in the conversation just ahead of the owner's message
+  // when the message mentions, with a slash at the start of a word, one of
+  // the names `names` lists, or nothing: the skills plugin gives the
+  // instructions of the skill mentioned, as in "then follow /release".
+  mentioned?(name: string): Promise<string | undefined>
+  // The words its input can be, when it is one of a set, for a client to
+  // offer after the command's name, as /mode offers its three modes.
+  choices?: readonly SlashChoice[]
 }
+
+// One of the words a command's input can be, with what it does.
+export type SlashChoice = { name: string; description: string }
 
 // ---- Changes ------------------------------------------------------------------
 
@@ -993,10 +1005,11 @@ export type Commands = {
   }
   // The commands a client can run in an open session, each with what it
   // does, and after them the names commands cover that a slash can reach,
-  // such as the owner's skills, with `kind` saying what they are.
+  // such as the owner's skills, with `kind` saying what they are. A command
+  // whose input is one of a set has `choices`.
   list_commands: {
     input: { session: string }
-    output: { name: string; description: string; kind?: string }[]
+    output: { name: string; description: string; kind?: string; choices?: SlashChoice[] }[]
   }
   // The models the provider of an open session offers, to switch to with
   // `set_model`, each by its id and its name; with no session, those of the

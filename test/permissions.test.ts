@@ -300,6 +300,18 @@ test("/mode shows the mode and changes it, for that session only", async () => {
   expect((await mode("", other.session)).text).toStartWith("The mode is manual.")
 })
 
+test("/mode offers the three modes as its choices, for a client to list after its name", async () => {
+  const { run } = await start()
+
+  const listed = await run.evie.send({ type: "list_commands", session: run.session })
+
+  expect(listed.find((command) => command.name === "mode")?.choices).toEqual([
+    { name: "read-only", description: "Changes nothing" },
+    { name: "manual", description: "Asks before every change and every command" },
+    { name: "auto", description: "Asks only before reading a .env file or working in a folder outside the project and the temp folder" },
+  ])
+})
+
 test("a tool the plugin knows nothing about is asked about in manual mode", async () => {
   const { attempt, asked } = await start()
 
