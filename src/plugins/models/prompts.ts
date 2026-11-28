@@ -17,6 +17,15 @@ const lookFirst = "Look before you act. Find things with grep and glob, and read
 const decideFirst =
   "Decide, then act. Work out what you will do before you start, and do that. Do not think aloud in your reply, or change course halfway through it."
 const smallChanges = "Make the change that was asked for and no more. Match the style of the code around it."
+// A change made through the shell is one the owner cannot undo or see in
+// the list of what a turn changed, and a script's text can look to the
+// permission check like commands of its own.
+const fileToolsOnly =
+  "Change files only with the file tools, never with the shell: no sed -i, no script that writes files, no cat or echo into a file. Only what the file tools change can be undone, and only that is listed as what you changed."
+// A plan the owner approves is taken as checked. One built on a guess about
+// what the code already does comes apart once building starts.
+const checkBeforePlanning =
+  "Before you propose a plan or a decision, read the code each part of it rests on, and say which parts you have not checked. Do not record a decision that rests on a guess. Reuse what exists: keep a setting or a file where the system already keeps its kind, rather than add a new place for it."
 const check =
   "Check your work when you can: run the tests, or the command that shows it works. Say what you checked and what you could not."
 const carryOn =
@@ -72,7 +81,7 @@ const prompt = (forThisFamily: string[]) =>
     WHO,
     "",
     "How to work:",
-    ...[lookFirst, decideFirst, smallChanges, ...forThisFamily, check, carryOn, notYours, refused, followResults].map((line) => `- ${line}`),
+    ...[lookFirst, checkBeforePlanning, decideFirst, smallChanges, ...forThisFamily, fileToolsOnly, check, carryOn, notYours, refused, followResults].map((line) => `- ${line}`),
     "",
     WHO_IS_SPEAKING,
     "",
