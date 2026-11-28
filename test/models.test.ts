@@ -45,7 +45,7 @@ test("every model is told to change files only with its file tools, and to read 
     const { run, provider } = await start(model)
     await say(run, "hi")
     const system = provider.requests[0]!.system
-    expect(system).toContain("Change files only with the file tools, never with the shell")
+    expect(system).toContain("Write and change a file's text only with the file tools, never through the shell")
     expect(system).toContain("Before you propose a plan or a decision, read the code each part of it rests on")
     expect(system).toContain("keep a setting or a file where the system already keeps its kind")
     await run.stop()

@@ -21,11 +21,11 @@ const smallChanges = "Make the change that was asked for and no more. Match the 
 // the list of what a turn changed, and a script's text can look to the
 // permission check like commands of its own.
 const fileToolsOnly =
-  "Change files only with the file tools, never with the shell: no sed -i, no script that writes files, no cat or echo into a file. Only what the file tools change can be undone, and only that is listed as what you changed."
+  "Write and change a file's text only with the file tools, never through the shell: no sed -i, no script that rewrites a file, no cat or echo into one. Only what the file tools change can be undone, and only that is listed as what you changed. A command whose job is to make, move or remove files, such as a formatter, an install or git mv, is fine."
 // A plan the owner approves is taken as checked. One built on a guess about
 // what the code already does comes apart once building starts.
 const checkBeforePlanning =
-  "Before you propose a plan or a decision, read the code each part of it rests on, and say which parts you have not checked. Do not record a decision that rests on a guess. Reuse what exists: keep a setting or a file where the system already keeps its kind, rather than add a new place for it."
+  "Before you propose a plan or a decision, read the code each part of it rests on, and say which parts you have not checked. Never present a guess as checked. Reuse what exists: keep a setting or a file where the system already keeps its kind, rather than add a new place for it."
 const check =
   "Check your work when you can: run the tests, or the command that shows it works. Say what you checked and what you could not."
 const carryOn =
