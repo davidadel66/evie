@@ -1,26 +1,281 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
 import type { ListedProject, ProjectUsage, UsagePeriod } from "../../src/core/types.ts"
+import { openFolder } from "./card.ts"
+import { ModelPicker, type ModelChoice } from "./Composer.tsx"
 import { Button } from "./components/ui/button.tsx"
 import type { Connection } from "./connection.ts"
+import { FolderPath } from "./FolderPath.tsx"
+import { CaretDown } from "./icons.tsx"
+import { modelName, type Model } from "./models.ts"
 import { cachedWords, costWords, openProjectUsage, tokenWords, type ProjectUsageView } from "./project-usage.ts"
 import { openProjectInstructions, type ProjectInstructionsView } from "./project-instructions.ts"
+import { openServerSettings, type ServerSettings, type SettingsState } from "./server-settings.ts"
+import { noticeForList } from "./session-list.ts"
+import type { SessionList, Sessions } from "./sessions.ts"
+import { here, OnlyThere, Refused, RestartBar, Row, useSending } from "./settings-parts.tsx"
+import { removeWorkspace } from "./workspace-actions.ts"
+import { folderWords, modelRow, removeWords, type ModelStanding } from "./workspace-settings.ts"
 import { Words } from "./Words.tsx"
 
 // The workspace's Settings tab: what is set for this workspace alone, in
 // sections divided by lines, as the Storage tab's content sits on the page
 // with no cards. Its sections are read from evie's server as the tab opens.
-// It holds the workspace's usage: tokens and cost for today, the last 7 days,
-// the last 30 days and all time, summed from its sessions' logs; and its
-// instructions: the repository's own
-// `AGENTS.md` or `CLAUDE.md`, shown as it is and never written, and the
-// owner's notes for this workspace, kept in `.evie/instructions.md` and
-// given to the model after the repository's file.
-export function WorkspaceSettings({ connection, project }: { connection: Connection; project: ListedProject }) {
+// First the workspace itself, in one box of rows: its folder, whether its
+// own settings file is trusted, and the model its new sessions start on,
+// kept in that file. Then its usage: tokens and cost for today, the last 7
+// days, the last 30 days and all time, summed from its sessions' logs. Then
+// its instructions: the repository's own `AGENTS.md` or `CLAUDE.md`, shown
+// as it is and never written, and the owner's notes for this workspace,
+// kept in `.evie/instructions.md` and given to the model after the
+// repository's file. Last, removing it from evie, its sessions with it.
+export function WorkspaceSettings({ connection, project, sessions, list }: { connection: Connection; project: ListedProject; sessions: Sessions; list: SessionList }) {
   return (
     <section aria-label="Workspace settings" className="flex max-w-settings-content flex-col px-gutter py-5 [&>*+*]:mt-6 [&>*+*]:border-t [&>*+*]:border-line [&>*+*]:pt-6">
+      <ThisWorkspaceSection connection={connection} project={project} />
       <UsageSection connection={connection} project={project} />
       <InstructionsSection connection={connection} project={project} />
+      <RemoveSection connection={connection} project={project} sessions={sessions} list={list} />
     </section>
+  )
+}
+
+const NO_SETTINGS: SettingsState = { view: undefined, problem: undefined, restarting: false, draft: undefined }
+const noopSubscribe = () => () => {}
+
+// ---- This workspace ----------------------------------------------------------------------------
+
+// The workspace itself, in one box of rows, as the settings window draws
+// its settings, and under it the bar that restarts the server once a
+// change waits for that.
+function ThisWorkspaceSection({ connection, project }: { connection: Connection; project: ListedProject }) {
+  const [settings, setSettings] = useState<ServerSettings>()
+  useEffect(() => {
+    const opened = openServerSettings(connection)
+    setSettings(opened)
+    return () => opened.close()
+  }, [connection])
+  const state = useSyncExternalStore(settings?.subscribe ?? noopSubscribe, settings?.state ?? (() => NO_SETTINGS))
+  const listed = state.view?.projects.find((each) => each.id === project.id)
+  return (
+    <Section title="This workspace" about="Where it lives, whether its own settings file is used, and the model its new sessions start on.">
+      <div className="flex flex-col rounded-md border border-line bg-surface [&>*+*]:border-t [&>*+*]:border-line">
+        <FolderRow connection={connection} project={project} />
+        {settings && state.view && listed ? (
+          <>
+            <TrustedRow settings={settings} project={project} trusted={listed.trusted} />
+            <ModelRow connection={connection} settings={settings} row={modelRow(state.view, project.id)} project={project} />
+          </>
+        ) : (
+          <p role="status" className="px-3 py-3 text-caption text-text-muted wide:px-4">
+            {state.problem ?? "Reading this workspace's settings."}
+          </p>
+        )}
+      </div>
+      {settings && <RestartBar settings={settings} className="rounded-md border border-line px-3 wide:px-4" />}
+    </Section>
+  )
+}
+
+function FolderRow({ connection, project }: { connection: Connection; project: ListedProject }) {
+  const [refused, setRefused] = useState<string>()
+  return (
+    <div>
+      <Row
+        id="folder"
+        label="Folder"
+        title="Folder"
+        about={
+          <>
+            <FolderPath folder={project.folder} shown={project.fromHome ?? project.folder} />
+            <span>{folderWords(project)}</span>
+          </>
+        }
+        {...(here && {
+          control: (
+            <Button variant="quiet" onClick={() => void openFolder(connection, project.id).then(setRefused)}>
+              Open folder
+            </Button>
+          ),
+        })}
+      />
+      <Refused words={refused} />
+    </div>
+  )
+}
+
+function TrustedRow({ settings, project, trusted }: { settings: ServerSettings; project: ListedProject; trusted: boolean }) {
+  const { busy, send, refusedAt } = useSending((made) => settings.change(made))
+  return (
+    <div>
+      <Row
+        id="trusted"
+        label="Trusted"
+        title="Trusted"
+        about={
+          <>
+            {trusted ? (
+              <>
+                Its own settings file, <Code>.evie/evie.json</Code>, is used: the model below, and any plugins and permissions it lists.
+              </>
+            ) : (
+              <>
+                Its own settings file, <Code>.evie/evie.json</Code>, is not used. Trusted, it can load plugins, which run with your full permissions, and switch protections off.
+              </>
+            )}
+            <OnlyThere what="Whether it is trusted" />
+          </>
+        }
+        {...(here && {
+          control: trusted ? (
+            <Button variant="quiet" disabled={busy} onClick={() => void send({ project: project.id, trusted: false })}>
+              Stop trusting
+            </Button>
+          ) : (
+            <Button disabled={busy} onClick={() => void send({ project: project.id, trusted: true })}>
+              Trust
+            </Button>
+          ),
+        })}
+      />
+      <Refused words={refusedAt()} />
+    </div>
+  )
+}
+
+// The models the picker offers, by their ids and names, listed once the row
+// can pick one, for the name of the one shown; none until then, or when
+// they cannot be listed.
+function useModels(connection: Connection, wanted: boolean): { models: Model[] | undefined; list(): Promise<Model[]> } {
+  const [models, setModels] = useState<Model[]>()
+  const list = async () => {
+    const now = connection.state()
+    if (now.status !== "connected") throw new Error("Not connected to evie's server just now. Wait until it is connected.")
+    const listed = await now.evie.send({ type: "list_models" })
+    setModels(listed)
+    return listed
+  }
+  // Listed once: `list` is made again on each drawing, so it is left out of what this waits on.
+  useEffect(() => {
+    if (wanted && models === undefined) list().catch(() => {})
+  }, [wanted])
+  return { models, list }
+}
+
+function ModelRow({ connection, settings, row, project }: { connection: Connection; settings: ServerSettings; row: ModelStanding; project: ListedProject }) {
+  const [picking, setPicking] = useState(false)
+  const { busy, send, refusedAt } = useSending((made) => settings.change(made))
+  const { models, list } = useModels(connection, row.pickable && here)
+  const shown = row.shown === undefined ? "No model set" : modelName(models, row.shown)
+  // A model picked that the server refuses is said in the picker, which stays open.
+  const choice: ModelChoice = { current: row.shown, list, pick: (model) => settings.change({ project: project.id, model }) }
+  return (
+    <div>
+      <Row
+        id="model"
+        label="Model"
+        title="Model"
+        about={
+          <>
+            {row.about}
+            {row.pickable && <OnlyThere what="Its model" />}
+          </>
+        }
+        control={
+          here && row.pickable ? (
+            <div className="relative flex flex-wrap items-center gap-2">
+              {row.own && (
+                <Button variant="quiet" disabled={busy} onClick={() => void send({ project: project.id, model: null })}>
+                  Use evie's default
+                </Button>
+              )}
+              <Button
+                aria-haspopup="dialog"
+                aria-expanded={picking}
+                data-picker-toggle=""
+                title={row.shown}
+                onClick={() => setPicking((open) => !open)}
+                className="min-w-settings-select justify-between font-normal"
+              >
+                <span className="truncate">{shown}</span>
+                <CaretDown className="size-icon-control text-text-muted" />
+              </Button>
+              {picking && (
+                <div className="absolute top-full right-0 w-[min(40rem,calc(100vw-2rem))]">
+                  <ModelPicker below model={choice} close={() => setPicking(false)} />
+                </div>
+              )}
+            </div>
+          ) : (
+            <span title={row.shown} className="text-body text-text-muted">
+              {shown}
+            </span>
+          )
+        }
+      />
+      <Refused words={refusedAt()} />
+    </div>
+  )
+}
+
+// ---- Remove ------------------------------------------------------------------------------------
+
+// Removing the workspace from evie, its sessions deleted for good, asked
+// once more in place, saying how many go, before anything is deleted. Once
+// removed, the page goes back to the session view, whose list says what
+// could not be removed, if anything.
+function RemoveSection({ connection, project, sessions, list }: { connection: Connection; project: ListedProject; sessions: Sessions; list: SessionList }) {
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [refused, setRefused] = useState<string>()
+  const words = removeWords(list.sessions.filter((each) => each.project === project.id).length)
+  const remove = async () => {
+    setBusy(true)
+    const removed = await removeWorkspace(connection, sessions, project.id)
+    if ("problem" in removed) {
+      setRefused(removed.problem)
+      setBusy(false)
+      return
+    }
+    if (removed.leftOver.length > 0) noticeForList(`${project.name} was removed, but not all that evie kept for it could be removed. ${removed.leftOver.join(" ")}`)
+    location.hash = "#"
+  }
+  return (
+    <Section
+      title="Remove from evie"
+      about={`Forgets ${project.name} in evie, and its folder leaves the trusted list with its saved permissions. ${list.listed ? words.sessions : ""} The folder, and everything in it, stays as it is.`}
+    >
+      {confirming ? (
+        <div role="group" aria-labelledby="remove-workspace-title" className="flex flex-col gap-3 rounded-md border border-line bg-surface-raised p-4">
+          <h3 id="remove-workspace-title" className="text-label font-semibold text-text">
+            Remove {project.name} from evie?
+          </h3>
+          <p className="text-body text-text-muted">
+            {words.sessions} This can't be undone. The folder <Code>{project.fromHome ?? project.folder}</Code> stays as it is.
+          </p>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="quiet" disabled={busy} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button disabled={busy} onClick={() => void remove()} className="bg-status-failed text-bg">
+              {words.button}
+            </Button>
+          </div>
+          <Refused words={refused} />
+        </div>
+      ) : (
+        <div>
+          <Button
+            variant="quiet"
+            disabled={!list.listed}
+            title={list.listed ? undefined : "Waiting for its sessions to be listed"}
+            className="border border-status-failed/55 text-status-failed hover:text-status-failed"
+            onClick={() => setConfirming(true)}
+          >
+            Remove from evie…
+          </Button>
+        </div>
+      )}
+    </Section>
   )
 }
 

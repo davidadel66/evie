@@ -10,7 +10,7 @@ import { storageShown } from "../web/src/shown.ts"
 import { openProjectInstructions } from "../web/src/project-instructions.ts"
 import { cachedWords, costWords, openProjectUsage, tokenWords } from "../web/src/project-usage.ts"
 import { followLooks, keptLook, onLooks } from "../web/src/project-look.ts"
-import { makeWorkspace, pickIcon } from "../web/src/workspace-actions.ts"
+import { makeWorkspace, pickIcon, removeWorkspace } from "../web/src/workspace-actions.ts"
 import { scriptedProvider } from "./support/scripted-provider.ts"
 import { serveEvie } from "./support/served.ts"
 
@@ -391,4 +391,17 @@ test("tokens are put in short words, a small cost is not shown as nothing, and t
   expect([0, 3e-7, 0.0004, 0.5, 4.123].map(costWords)).toEqual(["$0.00", "<$0.000001", "$0.0004", "$0.50", "$4.12"])
   expect(cachedWords({ sessions: 1, replies: 1, inputTokens: 200, outputTokens: 1, cachedTokens: 182, cost: 0, unpriced: 0 })).toBe("91%")
   expect(cachedWords({ sessions: 0, replies: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, cost: 0, unpriced: 0 })).toBeUndefined()
+})
+
+test("removing a workspace gives back how many sessions went once the list of projects no longer has it; a refusal comes back in the server's words", async () => {
+  const { served, connection } = await start()
+  const sessions = listOf(connection)
+  while (connection.state().status !== "connected") await Bun.sleep(5)
+  while (!sessions.state().projectsListed) await Bun.sleep(5)
+  const project = served.run.project!
+
+  expect(await removeWorkspace(connection, sessions, project.id)).toEqual({ removed: 1, leftOver: [] })
+  expect(sessions.state().projects.some((each) => each.id === project.id)).toBe(false)
+
+  expect(await removeWorkspace(connection, sessions, project.id)).toEqual({ problem: `There is no project with the id "${project.id}".` })
 })

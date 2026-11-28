@@ -8,7 +8,7 @@ import { NoProjectTile, ProjectIcon } from "./ProjectIcon.tsx"
 import { cn } from "./lib/utils.ts"
 import { toggleList, useListShown } from "./list-shown.ts"
 import { select, useSelected } from "./selection.ts"
-import { besides, deletedSelection, filterSessions, GENERAL, groupByProject, groupKey, inListOrder, keepOpenSettled, openSettled, projectLookedAt, renamedByF2, revealSettled, titleOf, toggleSettled, workspaceToOpen, type OpenSettled } from "./session-list.ts"
+import { besides, deletedSelection, filterSessions, GENERAL, groupByProject, groupKey, inListOrder, keepOpenSettled, openSettled, projectLookedAt, renamedByF2, revealSettled, takeListNotice, titleOf, toggleSettled, workspaceToOpen, type OpenSettled } from "./session-list.ts"
 import { DeleteDialog, DraftRow, SessionRow } from "./SessionRow.tsx"
 import type { Connection } from "./connection.ts"
 import { NewWorkspace } from "./NewWorkspace.tsx"
@@ -77,7 +77,8 @@ export function SessionList({ connection, sessions }: { connection: Connection; 
   const [deleting, setDeleting] = useState<SessionSummary>()
   // A quiet word about the list, such as that the selected session was
   // deleted, until something else is selected.
-  const [notice, setNotice] = useState<string>()
+  // A notice left for the list, as by a workspace removed elsewhere, is shown as it appears.
+  const [notice, setNotice] = useState<string | undefined>(takeListNotice)
   const now = useMinute()
 
   const selectedSession = selected !== undefined && "session" in selected ? selected.session : undefined

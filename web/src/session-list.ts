@@ -206,3 +206,16 @@ export function besides(order: readonly string[], current: string | undefined, d
   if (at === -1) return undefined
   return order[direction === "previous" ? at - 1 : at + 1]
 }
+
+// A notice for the session list to show when it next appears, as after a
+// workspace removed from its Settings tab, which goes back to the list:
+// kept until the list takes it, once.
+let waitingNotice: string | undefined
+export function noticeForList(text: string): void {
+  waitingNotice = text
+}
+export function takeListNotice(): string | undefined {
+  const text = waitingNotice
+  waitingNotice = undefined
+  return text
+}

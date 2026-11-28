@@ -857,20 +857,30 @@ export type SettingsView = {
   keysPrivate: boolean
   plugins: { name: string; listed: boolean; loaded: boolean; added: boolean }[]
   instructions: string
-  projects: (Project & { trusted: boolean; pending: boolean })[]
+  // Each project, whether its own settings file is trusted, and the model
+  // that file sets, when it sets one and is trusted. `pending` is true when
+  // either was changed since the server started, which its sessions see
+  // once it starts again.
+  projects: (Project & { trusted: boolean; pending: boolean; model?: string })[]
+  // The model sessions start with unless their project sets its own, as the
+  // server started with it, when one is set. `environment` is true when
+  // EVIE_MODEL set it, which wins over a project's own model too.
+  model: { name?: string; environment: boolean }
   restart: boolean
   started: number
 }
 
 // One change to the settings: a key set to a value, or cleared with null;
 // a plugin file added, by its path, or one so added taken off again; the
-// owner's instruction file saved; or a project, by its id, trusted or not.
+// owner's instruction file saved; a project, by its id, trusted or not; or
+// a trusted project's own model set, or cleared with null.
 export type SettingsChange =
   | { key: string; value: string | null }
   | { addPlugin: string }
   | { removePlugin: string }
   | { instructions: string }
   | { project: string; trusted: boolean }
+  | { project: string; model: string | null }
 
 // What carries out the settings commands, given to the core by the program
 // that runs it, which knows its settings files and how to start the server
@@ -883,6 +893,10 @@ export type SettingsEditor = {
   change(change: SettingsChange, projects: readonly Project[]): Promise<void>
   // Starts the server again, when `started` is this server's.
   restart(started: number): Promise<void>
+  // Forgets a project's folder, as its project is removed from evie: takes
+  // it off the trusted and untrusted lists, and drops the permission rules
+  // kept for it.
+  forget(folder: string): Promise<void>
 }
 
 // ---- The client interface -------------------------------------------------------
@@ -1177,6 +1191,20 @@ export type Commands = {
   delete_session: {
     input: { session: string }
     output: { leftOver: string[] }
+  }
+  // Removes a project from evie for good. Each of its sessions is deleted
+  // as `delete_session` deletes one, with its subagents and the files kept
+  // for them, and every client is sent a `deleted` event for it; then the
+  // project is forgotten, and the settings take its folder off the trusted
+  // and untrusted lists and drop the permission rules kept for it. The
+  // project's folder, its `.evie` folder too, is never touched. Refused,
+  // naming the session, while anything runs in one of its sessions or one
+  // is opening, and then nothing is deleted. `removed` is how many sessions
+  // were deleted, not counting subagents; `leftOver` is as for
+  // `delete_session`.
+  remove_project: {
+    input: { project: string }
+    output: { removed: number; leftOver: string[] }
   }
   // Sets how a project is drawn, as the owner picked it: `icon` is the name
   // of an icon in the Phosphor set, in lower case with dashes, such as

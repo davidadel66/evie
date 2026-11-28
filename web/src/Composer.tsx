@@ -816,7 +816,9 @@ function FileMenu({
 // marked with a check and "In use". As in a menu, the row Up and Down, or the pointer, moves to is
 // raised; Enter picks it, and Escape, or a click outside it other than on
 // the model's name, which closes it too, closes it, giving the focus back.
-function ModelPicker({ model, close }: { model: ModelChoice; close(): void }) {
+// `below` opens it under what opened it, as the workspace's Settings tab
+// does near the top of the page, in place of above.
+export function ModelPicker({ model, close, below = false }: { model: ModelChoice; close(): void; below?: boolean }) {
   const current = model.current
   const [listed, setListed] = useState<{ models?: Model[]; problem?: string }>({})
   const [query, setQuery] = useState("")
@@ -872,7 +874,15 @@ function ModelPicker({ model, close }: { model: ModelChoice; close(): void }) {
   }, [highlight])
 
   return (
-    <div ref={root} role="dialog" aria-label="Pick a model" className="absolute inset-x-0 bottom-full z-40 mb-2 flex h-composer-menu flex-col overflow-hidden rounded-md border border-line bg-surface shadow-float wide:flex-row">
+    <div
+      ref={root}
+      role="dialog"
+      aria-label="Pick a model"
+      className={cn(
+        "absolute inset-x-0 z-40 flex h-composer-menu flex-col overflow-hidden rounded-md border border-line bg-surface shadow-float wide:flex-row",
+        below ? "top-full mt-2" : "bottom-full mb-2",
+      )}
+    >
       <nav
         aria-label="Makers"
         className="flex shrink-0 gap-1 overflow-x-auto border-b border-line p-1 wide:w-picker-makers wide:flex-col wide:gap-0 wide:overflow-x-hidden wide:overflow-y-auto wide:border-r wide:border-b-0"
