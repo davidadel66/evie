@@ -6,15 +6,20 @@ import { ATTACHMENT_LIMIT } from "../../src/core/types.ts"
 // project's files an @ opens, and the files attached. They follow T3
 // Code's message box, which the owner chose as the model for evie's.
 
-// A command or a skill as the menu lists it.
-export type MenuItem = { name: string; description: string; kind?: string }
+// A command or a skill as the menu lists it. A command whose input is one
+// of a set, as /mode's, has its `choices`.
+export type MenuItem = { name: string; description: string; kind?: string; choices?: readonly Choice[] }
+export type Choice = { name: string; description: string }
+
+// The model, as the menu lists it: picking it opens the picker, as in T3 Code.
+export const MODEL: MenuItem = { name: "model", description: "Pick the model this session uses" }
 
 // Where the slash the caret is in begins, and what has been typed after it
 // up to the caret, when the caret is in a word that starts with a slash:
 // one at the start of the box, or after a space or a new line. `first`
-// says it starts the message, where any command can be run; elsewhere only
-// the model can be picked. A word with anything in it a command's name
-// cannot have, such as a path's second slash, opens no menu.
+// says it starts the message, where any command can be run; elsewhere a
+// skill can be named, or the model picked. A word with anything in it a
+// command's name cannot have, such as a path's second slash, opens no menu.
 export function slashAt(text: string, caret: number): { from: number; query: string; first: boolean } | undefined {
   const before = text.slice(0, caret)
   const from = Math.max(before.lastIndexOf(" "), before.lastIndexOf("\n"), before.lastIndexOf("\t")) + 1
@@ -22,6 +27,26 @@ export function slashAt(text: string, caret: number): { from: number; query: str
   const query = before.slice(from + 1)
   if (!/^[\w-]*$/.test(query)) return undefined
   return { from, query, first: text.slice(0, from).trim() === "" }
+}
+
+// What the menu a slash opens offers, of the commands the session lists:
+// at the start of a message, the model and every command and skill, which
+// can be run there; in the middle of one, the model and the names commands
+// cover, such as the owner's skills, which a message can name, as
+// "then follow /release". A command runs only as a message of its own.
+export function offered(listed: readonly MenuItem[], first: boolean): MenuItem[] {
+  return [MODEL, ...listed.filter((item) => item.name !== MODEL.name && (first || item.kind !== undefined))]
+}
+
+// The word after a command's name, when the box up to the caret is the
+// command, a space and part of that word, for the menu of the command's
+// choices, as /mode's: the command's name, where the word begins and
+// ends, and what has been typed of it up to the caret.
+export function choiceAt(text: string, caret: number): { name: string; from: number; to: number; query: string } | undefined {
+  const found = /^\s*\/([A-Za-z][\w-]*)[ \t]+([\w-]*)$/.exec(text.slice(0, caret))
+  if (!found) return undefined
+  const rest = /^[\w-]*/.exec(text.slice(caret))![0]
+  return { name: found[1]!, from: caret - found[2]!.length, to: caret + rest.length, query: found[2]! }
 }
 
 // The items whose name has what was typed, in any case: an exact name

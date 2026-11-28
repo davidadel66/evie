@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { ATTACHMENT_LIMIT } from "../src/core/types.ts"
-import { attachable, CHIP, commandIn, confirmsInput, contextMeter, earlierMessages, mentionAt, menuKey, NO_HISTORY, partsOf, pickFile, primaryOf, rankCommands, rankFiles, recallStep, recorded, redone, replaced, shownOf, slashAt, sliceOf, textOf, undone, type Part } from "../web/src/composer.ts"
+import { attachable, CHIP, choiceAt, commandIn, confirmsInput, contextMeter, earlierMessages, mentionAt, menuKey, NO_HISTORY, offered, partsOf, pickFile, primaryOf, rankCommands, rankFiles, recallStep, recorded, redone, replaced, shownOf, slashAt, sliceOf, textOf, undone, type Part } from "../web/src/composer.ts"
 
 // The message box's rules, apart from its screen: the menu a slash opens,
 // and how it is filtered and ranked as the owner types.
@@ -28,6 +28,24 @@ test("a slash at the start of a word, up to the caret, opens the menu with what 
   expect(slashAt("src/app", 7)).toBeUndefined()
   expect(slashAt("/Users/me", 9)).toBeUndefined()
   expect(slashAt("", 0)).toBeUndefined()
+})
+
+test("at the start of a message the menu offers the model and every command and skill; in the middle of one, the model and the skills, which a message can name", () => {
+  expect(names(offered(COMMANDS, true))).toEqual(["model", "skills", "mode", "compact", "jobs", "release-notes", "unmodelled"])
+  expect(names(offered(COMMANDS, false))).toEqual(["model", "release-notes", "unmodelled"])
+})
+
+test("after a command's name and a space, the word the caret is in is a choice for it, to the word's end; anywhere else it is not", () => {
+  expect(choiceAt("/mode ", 6)).toEqual({ name: "mode", from: 6, to: 6, query: "" })
+  expect(choiceAt("/mode au", 8)).toEqual({ name: "mode", from: 6, to: 8, query: "au" })
+  expect(choiceAt("  /mode read-o", 14)).toEqual({ name: "mode", from: 8, to: 14, query: "read-o" })
+  // The caret inside the word: what follows it in the word is replaced too.
+  expect(choiceAt("/mode auto", 8)).toEqual({ name: "mode", from: 6, to: 10, query: "au" })
+  // Not a command's first word, nor a command in the middle of a message.
+  expect(choiceAt("/mode auto ", 11)).toBeUndefined()
+  expect(choiceAt("use /mode au", 12)).toBeUndefined()
+  expect(choiceAt("/mode", 5)).toBeUndefined()
+  expect(choiceAt("/Users/me x", 11)).toBeUndefined()
 })
 
 test("the commands are ranked as typed: an exact name, then the start of a name, the start of a word in it, then anywhere in it", () => {

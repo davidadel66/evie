@@ -15,7 +15,9 @@ import { entriesOf, foldersFor, splitHeader, textOf, tidyName } from "./definiti
 // documents.
 //
 // The owner can also start a skill directly, by typing a slash and its
-// name. Skills are read from `skills` in the data folder, for every
+// name at the start of a message, or name it with a slash anywhere in one,
+// as "then follow /release": either way the skill goes into the
+// conversation ahead of the message. Skills are read from `skills` in the data folder, for every
 // project, and from `.evie/skills` in a project the owner has trusted. They
 // are read each time they are needed, so one written a moment ago works.
 //
@@ -83,6 +85,9 @@ export function skills(options: SkillsOptions = {}): Plugin {
         return `The skill "${skill.name}", from ${skill.folder}. It is the owner's own instruction for this kind of task, so follow it:\n\n${skill.instructions}${others}`
       }
 
+      // The note that puts a skill the owner asked for in the conversation.
+      const asked = (skill: string) => `The owner asked for a skill, for what they say next. ${skill}`
+
       host.on("before_request", async (request) => {
         const skills = await all()
         if (skills.length === 0) return
@@ -123,6 +128,12 @@ export function skills(options: SkillsOptions = {}): Plugin {
         // A slash and a skill's name starts that skill.
         covers: async (name) => (await all()).some((skill) => skill.name === tidyName(name)),
         names: async () => (await all()).map((skill) => ({ name: skill.name, description: skill.description, kind: "skill" })),
+        // A skill named in the middle of a message goes into the
+        // conversation ahead of it, as one started with a slash does.
+        async named(name, tell) {
+          const skill = (await all()).find((each) => each.name === tidyName(name))
+          if (skill) tell(asked(await loaded(skill)))
+        },
         async run(args, context) {
           const skills = await all()
           if (context.invokedAs !== "skills") {
@@ -130,7 +141,7 @@ export function skills(options: SkillsOptions = {}): Plugin {
             if (!skill) return `There is no skill named "${context.invokedAs}".`
             // The skill goes into the conversation, and what the owner typed
             // after its name is sent as their message, which starts the turn.
-            context.tell(`The owner asked for a skill, for what they say next. ${await loaded(skill)}`)
+            context.tell(asked(await loaded(skill)))
             context.send(args.trim() || `Use the skill "${skill.name}".`)
             return `Using the skill ${skill.name}.`
           }

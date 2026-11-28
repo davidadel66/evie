@@ -492,6 +492,14 @@ export type SlashCommand = {
   // the commands, such as in a menu. `kind` is a word for what they are,
   // such as "skill".
   names?(): Promise<readonly { name: string; description: string; kind?: string }[]>
+  // Told when the owner's message names, with a slash at the start of a
+  // word, a name this command covers, before the message reaches the
+  // model: the skills plugin puts the skill named into the conversation
+  // with `tell`, ahead of the message.
+  named?(name: string, tell: (text: string) => void): Promise<void>
+  // The words its input can be, when it is one of a set, for a client to
+  // offer after the command's name, as /mode offers its three modes.
+  choices?: readonly { name: string; description: string }[]
 }
 
 // ---- Changes ------------------------------------------------------------------
@@ -993,10 +1001,11 @@ export type Commands = {
   }
   // The commands a client can run in an open session, each with what it
   // does, and after them the names commands cover that a slash can reach,
-  // such as the owner's skills, with `kind` saying what they are.
+  // such as the owner's skills, with `kind` saying what they are. A command
+  // whose input is one of a set has `choices`.
   list_commands: {
     input: { session: string }
-    output: { name: string; description: string; kind?: string }[]
+    output: { name: string; description: string; kind?: string; choices?: { name: string; description: string }[] }[]
   }
   // The models the provider of an open session offers, to switch to with
   // `set_model`, each by its id and its name; with no session, those of the

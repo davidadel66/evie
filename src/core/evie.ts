@@ -19,7 +19,7 @@ import { listProjectFiles } from "./project-files.ts"
 import { countStorage, deleteStorage, listStorage, readStorage, storageFileAt } from "./storage.ts"
 import { openStore } from "./store.ts"
 import { createSummaries, nameOf } from "./summaries.ts"
-import { MESSAGE_LIMIT, MESSAGE_TOO_LONG, PAGE_BYTES, type Ask, type Children, type Commands, type Core, type EvieEvent, type Host, type JobRecord, type JobWork, type Plugin, type Project, type ProjectSettings, type Provider, type SettingsEditor } from "./types.ts"
+import { MESSAGE_LIMIT, MESSAGE_TOO_LONG, PAGE_BYTES, type Ask, type Children, type Commands, type Core, type EvieEvent, type Host, type JobRecord, type JobWork, type Plugin, type Project, type ProjectSettings, type Provider, type SettingsEditor, type SlashCommand } from "./types.ts"
 
 type Cut = "none" | "asking" | "working"
 type Opened = Commands["open_session"]["output"]
@@ -696,13 +696,56 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
   // Here and in the commands that follow, a field read as text is checked to
   // be text, since a client that is not type-checked can send anything, and
   // what is stored is read back as text.
-  function sendMessage(input: Commands["send_message"]["input"]): void {
+  //
+  // A name the message gives with a slash, such as /release in "then
+  // follow /release", that a command covers, as a skill's name is, is told
+  // to that command first, so that the skill goes into the conversation
+  // ahead of the message. A message waits for those of its session sent
+  // before it, so that one naming a skill, which takes a moment to read,
+  // is not overtaken.
+  function sendMessage(input: Commands["send_message"]["input"]): void | Promise<void> {
     if (typeof input.text !== "string") throw new Error("`text` is the message, and must be text.")
     if (Buffer.byteLength(input.text) > MESSAGE_LIMIT) throw new Error(MESSAGE_TOO_LONG)
-    const { loop } = open(input.session)
+    const { host, loop } = open(input.session)
     const attached = attachments.check(input.session, input.attachments)
-    inbox.add(input.session, { text: input.text, ...(attached !== undefined && { attachments: attached }) })
-    loop.wake()
+    const add = () => {
+      inbox.add(input.session, { text: input.text, ...(attached !== undefined && { attachments: attached }) })
+      loop.wake()
+    }
+    const names = slashNamesIn(input.text)
+    const before = sending.get(input.session)
+    if (names.length === 0 && before === undefined) return add()
+    const sent = (async () => {
+      await before
+      await tellNamed(host, names, (note) => loop.tell(note))
+      add()
+    })()
+    const settled = sent.catch(() => undefined)
+    sending.set(input.session, settled)
+    void settled.then(() => sending.get(input.session) === settled && sending.delete(input.session))
+    return sent
+  }
+
+  // What each session's latest message still being sent settles with.
+  const sending = new Map<string, Promise<unknown>>()
+
+  // The names a message gives with a slash at the start of a word, each
+  // once: /release in "then follow /release.", but not a path, such as
+  // /tmp/notes.
+  function slashNamesIn(text: string): string[] {
+    return [...new Set(Array.from(text.matchAll(/(?<=^|\s)\/([A-Za-z][\w-]*)(?=$|[\s.,;:!?)'"])/g), (found) => found[1]!))]
+  }
+
+  // Tells each command that covers one of the names that the message names
+  // it. A command's own name is not told: a slash in the middle of a
+  // message runs no command. A name that cannot be looked up or read is
+  // left as words in the message, which the model can still act on.
+  async function tellNamed(host: Host, names: readonly string[], tell: (text: string) => void): Promise<void> {
+    for (const name of names) {
+      const command = await commandFor(host, name).catch(() => undefined)
+      if (command === undefined || command.name === name) continue
+      await Promise.resolve(command.named?.(name, tell)).catch(() => undefined)
+    }
   }
 
   // The switch is written to the log, and the next request reads it from there.
@@ -1000,16 +1043,7 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
       throw new Error("`name` is the command's name and `args` what was typed after it, and both must be text.")
     }
     const { project, host, model: startedWith, loop } = open(input.session)
-    // A command's own name first, then any command that covers the name.
-    let command = host.commands.list().find((candidate) => candidate.name === input.name)
-    if (!command) {
-      for (const candidate of host.commands.list()) {
-        if (await candidate.covers?.(input.name)) {
-          command = candidate
-          break
-        }
-      }
-    }
+    const command = await commandFor(host, input.name)
     if (!command) {
       const names = host.commands.list().map((candidate) => `/${candidate.name}`).join(", ") || "none"
       throw new Error(`There is no command "/${input.name}". The commands are: ${names}.`)
@@ -1026,7 +1060,8 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
       },
       tell: (note) => loop.tell(note),
       invokedAs: input.name,
-      send: (text) => sendMessage({ session: input.session, text }),
+      // Sent after the command has answered, when the message names a skill.
+      send: (text) => void sendMessage({ session: input.session, text })?.catch(() => undefined),
       jobs: {
         list: () => jobs.list(input.session),
         stop: (id) => jobs.stop(input.session, id, "owner"),
@@ -1034,6 +1069,16 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
       },
     })
     return { text }
+  }
+
+  // The command a slash and a name reach: the one with that name, or else
+  // the first that covers it.
+  async function commandFor(host: Host, name: string): Promise<SlashCommand | undefined> {
+    const commands = host.commands.list()
+    const own = commands.find((candidate) => candidate.name === name)
+    if (own) return own
+    for (const candidate of commands) if (await candidate.covers?.(name)) return candidate
+    return undefined
   }
 
   async function readContext(input: Commands["read_context"]["input"]): Promise<Commands["read_context"]["output"]> {
@@ -1065,7 +1110,7 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
     const { host } = open(input.session)
     const commands = host.commands.list()
     const own = new Set(commands.map((command) => command.name))
-    const listed: Commands["list_commands"]["output"] = commands.map(({ name, description }) => ({ name, description }))
+    const listed: Commands["list_commands"]["output"] = commands.map(({ name, description, choices }) => ({ name, description, ...(choices !== undefined && { choices: [...choices] }) }))
     for (const command of commands) {
       // A command whose names cannot be listed, as when a folder cannot be
       // read, is listed without them, so the others are still offered.

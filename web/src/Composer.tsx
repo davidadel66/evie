@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { Shown } from "./Asking.tsx"
 import { Button } from "./components/ui/button.tsx"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "./components/ui/dropdown-menu.tsx"
-import { attachable, contextMeter, earlierMessages, mentionAt, menuKey, partsOf, pickFile, primaryOf, rankCommands, rankFiles, recallStep, replaced, shownOf, slashAt, textOf, type MenuItem, type Part, type Recalled } from "./composer.ts"
+import { attachable, choiceAt, contextMeter, earlierMessages, mentionAt, menuKey, MODEL, offered, partsOf, pickFile, primaryOf, rankCommands, rankFiles, recallStep, replaced, shownOf, slashAt, textOf, type MenuItem, type Part, type Recalled } from "./composer.ts"
 import type { Conversation, ConversationState, Outgoing } from "./conversation.ts"
 import { ArrowBendUpRight, ArrowUpBold, Check, File as FileIcon, ListPlus, Paperclip, StopFill, X } from "./icons.tsx"
 import { cn } from "./lib/utils.ts"
@@ -21,9 +21,11 @@ import { sizeWords } from "./workspace.ts"
 // two lines tall at least, then a row with the paperclip on the left and
 // the model's name and Send on the right. It works as T3 Code's:
 // Enter sends and Shift and Enter starts a new line; Up in an empty box
-// brings back the owner's earlier messages; a slash opens the menu of
-// commands and skills, and an @ the menu of the project's files, each a
-// drawer tucked into the box's top edge; a file picked is a chip in the
+// brings back the owner's earlier messages; a slash at the start of the
+// message opens the menu of commands and skills, one in the middle of it
+// the menu of skills, which the message can name, after a command whose
+// input is one of a set, such as /mode, its choices, and an @ the menu of
+// the project's files, each a drawer tucked into the box's top edge; a file picked is a chip in the
 // text, sent as an @ and its path; /model, or mod+shift+M, opens the model
 // picker. While evie works, Stop takes Send's place, and Escape stops it
 // too; what is sent steers the turn, or with mod held, mod and Enter or a
@@ -67,9 +69,6 @@ type Attached = Outgoing & { key: number }
 let attachedCount = 0
 const attachedOf = (files: readonly Outgoing[]): Attached[] => files.map((file) => ({ ...file, key: (attachedCount += 1) }))
 
-// The model, as the menu lists it: picking it opens the picker, as in T3 Code.
-const MODEL: MenuItem = { name: "model", description: "Pick the model this session uses" }
-
 // How long the box's button stays Send, off, after a send, in
 // milliseconds, as T3 Code's guard after a click.
 const SENT_GUARD = 500
@@ -103,7 +102,13 @@ export function Composer({ conversation, state, model, shown, answer, asking, se
   const text = textOf(box.parts)
   const caret = box.caret
   const slash = closedAt === typed ? undefined : slashAt(typed, caret)
-  const menuOpen = slash !== undefined && !picking
+  // The word after a command's name, which may be one of its choices.
+  const choice = closedAt === typed || slash !== undefined ? undefined : choiceAt(typed, caret)
+  const choices = choice === undefined ? undefined : commands?.items?.find((item) => item.name === choice.name)?.choices
+  const menuOpen = (slash !== undefined || (choices !== undefined && choices.length > 0)) && !picking
+  // Whether the menu needs the session's commands: for a slash, or for the
+  // choices of the command a word follows.
+  const wantsCommands = conversation !== undefined && !picking && (slash !== undefined || choice !== undefined)
   const working = state?.turnRunning === true
   const mention = closedAt === typed || mentions === undefined || picking ? undefined : mentionAt(typed, caret)
   const filesOpen = mention !== undefined
@@ -144,23 +149,24 @@ export function Composer({ conversation, state, model, shown, answer, asking, se
   // those listed last time.
   useEffect(() => {
     setHighlight(undefined)
-    if (!menuOpen || conversation === undefined) return
+    if (!wantsCommands || conversation === undefined) return
     let current = true
     conversation.listCommands().then(
       (items) => current && setCommands({ items }),
       (cause: unknown) => current && setCommands((was) => (was?.items !== undefined ? was : { problem: cause instanceof Error ? cause.message : String(cause) })),
     )
     return () => void (current = false)
-  }, [menuOpen, conversation])
-  // At the start of the message every command can be run; elsewhere, and
-  // in a draft, only the model picked.
+  }, [wantsCommands, conversation])
+  // At the start of the message every command can be run; in the middle
+  // of it a skill can be named; in a draft, and until the commands are
+  // listed in the middle of a message, only the model is picked.
   const items = useMemo(() => {
-    if (slash === undefined) return []
-    if (conversation === undefined || !slash.first) return rankCommands([MODEL], slash.query)
-    if (commands?.items === undefined) return []
-    return rankCommands([MODEL, ...commands.items.filter((item) => item.name !== MODEL.name)], slash.query)
-  }, [slash?.query, slash?.first, commands, conversation])
-  useEffect(() => setHighlight(undefined), [slash?.query])
+    if (slash === undefined) return choices === undefined || choice === undefined ? [] : rankCommands(choices, choice.query)
+    if (conversation === undefined) return rankCommands([MODEL], slash.query)
+    if (commands?.items === undefined) return slash.first ? [] : rankCommands([MODEL], slash.query)
+    return rankCommands(offered(commands.items, slash.first), slash.query)
+  }, [slash?.query, slash?.first, choice?.query, choices, commands, conversation])
+  useEffect(() => setHighlight(undefined), [slash?.query, choice?.query])
   // The project's files are listed again each time the @ menu opens, since
   // a file may have been made a moment ago; meanwhile the menu shows those
   // listed last time.
@@ -228,6 +234,14 @@ export function Composer({ conversation, state, model, shown, answer, asking, se
   }, [editing])
 
   function pick(item: MenuItem) {
+    // A choice takes the place of the word typed, and the menu closes, so
+    // that Enter then runs the command.
+    if (slash === undefined && choice !== undefined) {
+      const next = replaced(box.parts, choice.from, choice.to, [{ text: item.name }])
+      put(next.parts, next.caret, true)
+      setClosedAt(shownOf(next.parts))
+      return
+    }
     if (slash === undefined) return
     const end = typed.slice(caret).startsWith(" ") ? caret + 1 : caret
     // The /model typed goes, and the picker opens in its place.
@@ -368,10 +382,10 @@ export function Composer({ conversation, state, model, shown, answer, asking, se
         {menuOpen && (
           <CommandMenu
             id={menuId}
-            slash={slash}
+            offers={slash === undefined ? { choicesOf: choice!.name } : slash.first ? "commands" : "skills"}
             items={items}
             draft={conversation === undefined}
-            listing={conversation !== undefined && slash.first && commands?.items === undefined ? (commands?.problem ?? "listing") : undefined}
+            listing={conversation !== undefined && slash?.first === true && commands?.items === undefined ? (commands?.problem ?? "listing") : undefined}
             highlight={highlight}
             pick={pick}
             setHighlight={setHighlight}
@@ -666,10 +680,11 @@ function DrawerRow({ id, at, highlight, setHighlight, pick, children }: { id: st
 }
 
 // The menu a slash opens, in its drawer, as T3 Code's: each command and
-// skill with what it does, filtered and ranked as the owner types.
+// skill with what it does, filtered and ranked as the owner types; in the
+// middle of a message, the skills; after a command's name, its choices.
 function CommandMenu({
   id,
-  slash,
+  offers,
   items,
   draft,
   listing,
@@ -678,7 +693,7 @@ function CommandMenu({
   setHighlight,
 }: {
   id: string
-  slash: NonNullable<ReturnType<typeof slashAt>>
+  offers: "commands" | "skills" | { choicesOf: string }
   items: MenuItem[]
   // In a draft, which runs no command but /model.
   draft: boolean
@@ -692,7 +707,9 @@ function CommandMenu({
   useEffect(() => {
     if (highlight !== undefined) list.current?.querySelector(`#${id}-${highlight}`)?.scrollIntoView({ block: "nearest" })
   }, [highlight])
-  const later = "Other commands can be run once the session has started."
+  const later = offers === "commands" ? "Other commands can be run once the session has started." : "Skills are listed once the session has started."
+  const label = offers === "commands" ? "Commands and skills" : offers === "skills" ? "Skills" : `Choices for /${offers.choicesOf}`
+  const none = offers === "commands" ? "No matching command." : offers === "skills" ? "No matching skill." : "No matching choice."
   return (
     <Drawer>
       {listing === "listing" ? (
@@ -700,12 +717,15 @@ function CommandMenu({
       ) : listing !== undefined ? (
         <Quiet words={listing} />
       ) : items.length === 0 ? (
-        <Quiet words={draft ? later : "No matching command."} />
+        <Quiet words={draft ? later : none} />
       ) : (
-        <ul ref={list} id={id} role="listbox" aria-label={slash.first ? "Commands and skills" : "Commands"} className="flex max-h-composer-menu flex-col overflow-y-auto p-2">
+        <ul ref={list} id={id} role="listbox" aria-label={label} className="flex max-h-composer-menu flex-col overflow-y-auto p-2">
           {items.map((item, at) => (
             <DrawerRow key={item.name} id={id} at={at} highlight={highlight} setHighlight={setHighlight} pick={() => pick(item)}>
-              <span className="max-w-9/20 shrink-0 truncate font-medium text-text">/{item.name}</span>
+              <span className="max-w-9/20 shrink-0 truncate font-medium text-text">
+                {typeof offers === "string" && "/"}
+                {item.name}
+              </span>
               <span title={item.description} className="min-w-0 flex-1 truncate text-text-muted">
                 {item.description}
               </span>

@@ -93,6 +93,11 @@ export function permissions(options: PermissionsOptions = {}): Plugin {
       host.commands.add({
         name: "mode",
         description: "Show or change how freely evie may act: read-only, manual or auto.",
+        choices: [
+          { name: "read-only", description: "Changes nothing" },
+          { name: "manual", description: "Asks before every change and every command" },
+          { name: "auto", description: `Asks only before ${AUTO_ASKS}` },
+        ] satisfies { name: Mode; description: string }[],
         async run(args, context) {
           const wanted = args.trim()
           if (wanted === "") return `The mode is ${modeOf(context.session)}. ${ABOUT} ${newSessions}`
