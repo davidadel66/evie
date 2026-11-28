@@ -1,8 +1,9 @@
-import { readFile } from "node:fs/promises"
+import { lstat, mkdir, readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { dataFolder } from "./core/evie.ts"
+import { storageFolder } from "./core/storage.ts"
 import type { Ask, Plugin, Project, ProjectSettings } from "./core/types.ts"
 import { hostInAddress } from "./server/wire.ts"
 import { ask } from "./plugins/ask.ts"
@@ -88,6 +89,20 @@ export type SettingsFiles = {
   trust(folder: string): Promise<void>
   // Stops trusting a project, by its folder, as answering no does.
   untrust(folder: string): Promise<void>
+  // The model a project's own settings file sets, read each time it is
+  // asked; undefined when it sets none, or the project is not trusted.
+  modelSetting(project: Project): Promise<string | undefined>
+  // Sets the model in a trusted project's own settings file, or with null
+  // takes it out, leaving the rest of the file as it is; the file is made
+  // when there is none. Its sessions start with it once the server starts
+  // again. Refused, saying why, for a project that is not trusted, for a
+  // `.evie` folder evie does not keep files in (a link, or one inside its
+  // data folder), and for a settings file that is a link.
+  setModel(project: Project, model: string | null): Promise<void>
+  // Forgets a project's folder, as its project is removed from evie: takes
+  // it off "trust" and "untrusted", so that a project made there again is
+  // asked about afresh, and drops the permission rules kept for it.
+  forget(folder: string): Promise<void>
   // The global plugins as the global file listed them when it was read,
   // each by the name or the path it is given by, the ones under
   // "addPlugins" last.
@@ -270,6 +285,47 @@ export async function loadSettingsFiles(options: { env: Settings; adding?: strin
       await remember(globalFile, "untrusted", folder)
       untrusted.add(folder)
       trusted.delete(folder)
+    },
+    async modelSetting(project) {
+      if (!trusted.has(project.folder)) return undefined
+      return (await readSettingsFile(join(project.folder, ".evie", "evie.json")))?.model
+    },
+    async setModel(project, model) {
+      if (!trusted.has(project.folder)) {
+        throw new Error(`${project.name} is not trusted, so its own settings file, where its model is kept, is not used. Trust it first, then set its model.`)
+      }
+      const evie = storageFolder(project.folder, home)
+      if (evie === undefined) {
+        throw new Error(
+          `${project.name}'s .evie folder is not one evie keeps files in (it is a link, or is inside evie's data folder), so its model cannot be saved there. Make .evie an ordinary folder of the project's own.`,
+        )
+      }
+      const file = join(evie, "evie.json")
+      if ((await lstat(file).catch(() => undefined))?.isSymbolicLink()) throw new Error(`${file} is a link, which evie does not write through. Make it an ordinary file, then set the model again.`)
+      await mkdir(evie, { recursive: true })
+      await update(file, (settings) => {
+        if (model === null) delete settings.model
+        else settings.model = model
+      })
+    },
+    async forget(folder) {
+      await update(globalFile, (settings) => {
+        const kept = (listed: string[] | undefined) => listed?.filter((each) => resolve(expandHome(each)) !== folder)
+        for (const list of ["trust", "untrusted"] as const) {
+          const left = kept(settings[list])
+          if (left === undefined) continue
+          if (left.length > 0) settings[list] = left
+          else delete settings[list]
+        }
+        const projects = settings.permissions?.projects
+        if (projects !== undefined && Object.hasOwn(projects, folder)) {
+          delete projects[folder]
+          if (Object.keys(projects).length === 0) delete settings.permissions!.projects
+          if (Object.keys(settings.permissions!).length === 0) delete settings.permissions
+        }
+      })
+      trusted.delete(folder)
+      untrusted.delete(folder)
     },
     ...(model !== undefined && { model }),
     ...(maxTokens !== undefined && { maxTokens }),

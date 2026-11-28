@@ -355,13 +355,69 @@ test("a project trusted from the window is not asked about again: its next sessi
   expect(second.notices).toEqual([])
 })
 
+test("a project removed from evie is forgotten by the settings: off the trusted list, with its saved permission rules, and other projects' stay", async () => {
+  const rule = (folder: string) => ({ action: "edit", match: `${folder}/**`, effect: "allow" })
+  const { run, home } = await start({ settings: { plugins: ["ask"], trust: ["/elsewhere"], untrusted: ["/declined"], permissions: { projects: { "/elsewhere": [rule("/elsewhere")] } } } })
+  const project = run.project!
+  const file = async () => JSON.parse(await readFile(join(home, "evie.json"), "utf8"))
+  await run.evie.send({ type: "change_settings", project: project.id, trusted: true })
+  const now = await file()
+  now.permissions.projects[project.folder] = [rule(project.folder)]
+  await writeFile(join(home, "evie.json"), JSON.stringify(now))
+
+  await run.evie.send({ type: "remove_project", project: project.id })
+
+  expect(await file()).toEqual({ plugins: ["ask"], trust: ["/elsewhere"], untrusted: ["/declined"], permissions: { projects: { "/elsewhere": [rule("/elsewhere")] } } })
+  expect((await run.evie.send({ type: "read_settings" })).projects).toEqual([])
+})
+
+test("a trusted project's own model is set from the window in its .evie/evie.json, applies once the server starts again, and is cleared back to evie's default", async () => {
+  const { run, home } = await start({ settings: { plugins: ["ask"], model: "maker/everyday" } })
+  const project = run.project!
+  const own = join(project.folder, ".evie", "evie.json")
+  await mkdir(join(project.folder, ".evie"), { recursive: true })
+  await writeFile(own, JSON.stringify({ sync: "none" }))
+  const before = await run.evie.send({ type: "read_settings" })
+  expect(before.model).toEqual({ name: "maker/everyday", environment: false })
+
+  const untrusted = await run.evie.send({ type: "change_settings", project: project.id, model: "maker/careful" }).catch((cause: Error) => cause.message)
+  expect(untrusted).toBe(`${project.name} is not trusted, so its own settings file, where its model is kept, is not used. Trust it first, then set its model.`)
+
+  await run.evie.send({ type: "change_settings", project: project.id, trusted: true })
+  const set = await run.evie.send({ type: "change_settings", project: project.id, model: "maker/careful" })
+  expect(JSON.parse(await readFile(own, "utf8"))).toEqual({ sync: "none", model: "maker/careful" })
+  expect(set.projects).toEqual([{ ...project, trusted: true, pending: true, model: "maker/careful" }])
+  // Once the server starts again, the project's sessions start with it.
+  const restarted = await loadSettingsFiles({ env: { EVIE_HOME: home } })
+  expect((await restarted.projectSettings(project)).model).toBe("maker/careful")
+
+  const empty = await run.evie.send({ type: "change_settings", project: project.id, model: " " }).catch((cause: Error) => cause.message)
+  expect(empty).toBe("`model` is the name of a model, such as anthropic/claude-sonnet-5.5, or null for evie's default.")
+  const cleared = await run.evie.send({ type: "change_settings", project: project.id, model: null })
+  expect(JSON.parse(await readFile(own, "utf8"))).toEqual({ sync: "none" })
+  expect(cleared.projects).toEqual([{ ...project, trusted: true, pending: true }])
+})
+
+test("a project's model is not written through a .evie folder that is a link, and one set where evie runs says so", async () => {
+  const { run } = await start({ settings: { plugins: ["ask"] } }, { EVIE_MODEL: "maker/forced" })
+  const project = run.project!
+  const elsewhere = await tempFolder("evie-elsewhere-")
+  await symlink(elsewhere, join(project.folder, ".evie"))
+  await run.evie.send({ type: "change_settings", project: project.id, trusted: true })
+
+  const refused = await run.evie.send({ type: "change_settings", project: project.id, model: "maker/careful" }).catch((cause: Error) => cause.message)
+
+  expect(refused).toBe(`${project.name}'s .evie folder is not one evie keeps files in (it is a link, or is inside evie's data folder), so its model cannot be saved there. Make .evie an ordinary folder of the project's own.`)
+  expect((await run.evie.send({ type: "read_settings" })).model).toEqual({ name: "maker/forced", environment: true })
+})
+
 test("a change of no known kind is refused, saying what a change is", async () => {
   const { run } = await start()
 
   const refused = await run.evie.send({ type: "change_settings", colour: "red" } as never).catch((cause: Error) => cause.message)
 
   expect(refused).toBe(
-    'A change is one of: { "key": ..., "value": ... }, { "addPlugin": ... }, { "removePlugin": ... }, { "instructions": ... } or { "project": ..., "trusted": ... }.',
+    'A change is one of: { "key": ..., "value": ... }, { "addPlugin": ... }, { "removePlugin": ... }, { "instructions": ... }, { "project": ..., "trusted": ... } or { "project": ..., "model": ... }.',
   )
 })
 

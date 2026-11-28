@@ -61,6 +61,11 @@ export type Projects = {
   move(session: string, project: string | null): void
   // Takes a session away, which is being deleted.
   remove(session: string): void
+  // The sessions in a project that no session in it started: those the
+  // owner lists, each with its subagents under it, oldest first.
+  sessionsIn(project: string): string[]
+  // Takes a project away, which is being removed, once its sessions have gone.
+  removeProject(project: string): void
 }
 
 // The folder a project is rooted at: the nearest folder at or above this one
@@ -298,6 +303,12 @@ export function createProjects(db: Database, dataFolder: string): Projects {
 
   const moveRows = db.query("UPDATE session SET project = ? WHERE id = ? OR parent = ?")
   const removeRow = db.query("DELETE FROM session WHERE id = ?")
+  const rootsIn = db.query<{ id: string }, [string, string]>(
+    `SELECT id FROM session WHERE project = ?
+       AND (parent IS NULL OR parent NOT IN (SELECT id FROM session WHERE project = ?))
+     ORDER BY created, rowid`,
+  )
+  const removeProjectRow = db.query("DELETE FROM project WHERE id = ?")
 
   const insert = (folder: string, name: string): Project => {
     const project: Project = { id: crypto.randomUUID(), name, folder }
@@ -403,6 +414,14 @@ export function createProjects(db: Database, dataFolder: string): Projects {
 
     remove(session) {
       removeRow.run(session)
+    },
+
+    sessionsIn(project) {
+      return rootsIn.all(project, project).map((row) => row.id)
+    },
+
+    removeProject(project) {
+      removeProjectRow.run(project)
     },
   }
 }

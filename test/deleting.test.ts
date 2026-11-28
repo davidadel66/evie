@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
-import { mkdtemp, readdir, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { files, undo, type Plugin } from "../src/index.ts"
@@ -197,4 +197,60 @@ test("deleting a session never sets up a project's plugins to do it, so it asks 
 
   expect(setUp).toEqual([])
   expect(await keptFor(home, "undo")).toEqual([])
+})
+
+// ---- Removing a project from evie ---------------------------------------------------------------
+
+test("a project removed from evie takes every session in it with it, subagents and kept files too, and leaves its folder and other projects alone", async () => {
+  const run = await start(
+    [
+      { text: [], calls: [{ name: "write", input: { path: "beds.md", content: "North bed: greens.\n" } }, { name: "delegate", input: {} }] },
+      { text: ["Looked around."] },
+      { text: ["Written."] },
+      { text: ["Noted."] },
+      { text: ["Elsewhere."] },
+    ],
+    (home) => [files(), undo({ dataFolder: home }), delegate],
+  )
+  await say(run, "Write down the beds")
+  const result = stored(run.events).findLast((event) => event.type === "tool_result")!
+  const child = result.type === "tool_result" ? result.body.text : ""
+  const second = (await run.evie.send({ type: "open_session", folder: run.projectFolder })).session
+  await say(run, "And the herbs", second)
+  const elsewhere = await mkdtemp(join(tmpdir(), "evie-project-"))
+  cleanups.push(() => rm(elsewhere, { recursive: true, force: true }))
+  const other = await run.evie.send({ type: "open_session", folder: elsewhere })
+  await say(run, "Something else", other.session)
+  await mkdir(join(run.projectFolder, ".evie"), { recursive: true })
+  await writeFile(join(run.projectFolder, ".evie", "notes.md"), "Kept.\n")
+
+  const removed = await run.evie.send({ type: "remove_project", project: run.project!.id })
+
+  expect(removed).toEqual({ removed: 2, leftOver: [] })
+  expect(run.events.filter((event) => event.type === "deleted").map((event) => event.session).sort()).toEqual([run.session, second].sort())
+  expect((await run.evie.send({ type: "list_projects" })).map((each) => each.id)).toEqual([other.project!.id])
+  expect((await run.evie.send({ type: "list_sessions" })).map((each) => each.session)).toEqual([other.session])
+  for (const session of [run.session, second, child]) {
+    await expect(run.evie.send({ type: "read_history", session })).rejects.toThrow(`There is no session with the id "${session}"`)
+  }
+  expect(await keptFor(run.home, "undo")).toEqual([])
+  // The folder is the owner's, and stays as it was, its .evie folder too.
+  expect(await readFile(join(run.projectFolder, "beds.md"), "utf8")).toBe("North bed: greens.\n")
+  expect(await readFile(join(run.projectFolder, ".evie", "notes.md"), "utf8")).toBe("Kept.\n")
+  await expect(run.evie.send({ type: "remove_project", project: run.project!.id })).rejects.toThrow(`There is no project with the id "${run.project!.id}".`)
+})
+
+test("a project is not removed while anything runs in one of its sessions, saying which, and nothing in it is deleted", async () => {
+  const run = await start([{ hang: true, text: ["Thinking"] }])
+  const second = (await run.evie.send({ type: "open_session", folder: run.projectFolder })).session
+
+  void run.evie.send({ type: "send_message", session: run.session, text: "Think it over" })
+  while (!stored(run.events).some((event) => event.type === "turn_start")) await Bun.sleep(5)
+  const refused = await run.evie.send({ type: "remove_project", project: run.project!.id }).catch((cause: Error) => cause.message)
+
+  expect(refused).toBe(`${run.project!.name} cannot be removed while one of its sessions, ${run.session}, is busy: a turn is running in it. Wait until it has finished, or stop it, then try again.`)
+  expect((await run.evie.send({ type: "list_projects" })).map((each) => each.id)).toEqual([run.project!.id])
+  expect(run.events.some((event) => event.type === "deleted")).toBe(false)
+  await run.evie.send({ type: "cancel", session: run.session })
+  expect(second).toBeDefined()
 })
