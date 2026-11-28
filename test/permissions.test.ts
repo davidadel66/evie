@@ -19,7 +19,7 @@ afterEach(async () => {
 // a file or runs a command: each only records that it ran.
 function standIns() {
   const ran: string[] = []
-  const names = ["read", "grep", "glob", "write", "edit", "patch", "shell", "web_fetch", "deploy", "show"]
+  const names = ["read", "grep", "glob", "write", "edit", "patch", "shell", "web_fetch", "deploy", "show", "screenshot"]
   const plugin: Plugin = {
     name: "stand-ins",
     setup(host) {
@@ -262,6 +262,39 @@ test("show is reading each file it is given: a file inside the project is shown 
     "show out/chart.png /somewhere/else/plot.png",
     "show out/chart.png /somewhere/else/plot.png",
   ])
+})
+
+const screenshotOf = (input: Record<string, unknown>): ScriptedCall => ({ name: "screenshot", input })
+
+test("a picture of a web page is using the web, and asks nothing; one of a file is reading its folder, so one from outside the project asks first, saying so", async () => {
+  const { attempt, asked, ran, mode } = await start()
+  for (const each of ["read-only", "manual", "auto"]) {
+    await mode(each)
+    expect(await attempt(screenshotOf({ url: "http://localhost:3000/" }))).toBe("done")
+    expect(await attempt(screenshotOf({ path: "mockup/index.html" }))).toBe("done")
+  }
+  expect(asked).toEqual([])
+
+  for (const each of ["manual", "auto"]) {
+    await mode(each)
+    expect(await attempt(screenshotOf({ path: "/somewhere/else/page.html" }), YES)).toBe("done")
+    expect(asked.at(-1)?.text).toBe(
+      "Let evie open /somewhere/else/page.html in a browser, which is outside the project? The page can load the files in /somewhere/else and the folders inside it, except hidden ones.",
+    )
+  }
+  await mode("read-only")
+  expect(await attempt(screenshotOf({ path: "/somewhere/else/page.html" }))).toStartWith("Not allowed: evie is in read-only mode")
+
+  expect(asked).toHaveLength(2)
+  expect(ran).toHaveLength(8)
+})
+
+test("when a rule asks before using the web, a picture of a web page asks about the address", async () => {
+  const { attempt, asked } = await start({ mode: "auto", rules: [{ action: "web", effect: "ask" }] })
+
+  expect(await attempt(screenshotOf({ url: "https://example.com/beds" }), YES)).toBe("done")
+
+  expect(asked.at(-1)?.text).toBe("Let evie open https://example.com/beds in a browser?")
 })
 
 test("a rule that denies reading a file stops show from showing it too", async () => {

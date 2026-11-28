@@ -6,6 +6,7 @@ import { dataFolder } from "./core/evie.ts"
 import type { Ask, Plugin, Project, ProjectSettings } from "./core/types.ts"
 import { hostInAddress } from "./server/wire.ts"
 import { ask } from "./plugins/ask.ts"
+import { browser } from "./plugins/browser.ts"
 import { files, type FilesOptions } from "./plugins/files/index.ts"
 import { guard } from "./plugins/guard.ts"
 import { instructions } from "./plugins/instructions.ts"
@@ -179,13 +180,17 @@ const BUILT_IN: Record<string, (options: Record<string, unknown>, context: Conte
   sync: (_options, context) => sync({ dataFolder: context.home, setting: context.syncSetting }),
   naming: (options) => naming(typeof options.model === "string" && options.model.trim() !== "" ? { model: options.model.trim() } : {}),
   show: (_options, context) => show({ dataFolder: context.home }),
+  browser: (_options, context) => browser({ dataFolder: context.home }),
   github: () => github(),
   openrouter: (_options, context) => openrouter({ env: context.env }),
   // Not loaded by default, since it needs a program the owner installs.
   youtube: (_options, context) => youtube({ dataFolder: context.home }),
 }
+// `browser` needs a browser on the computer too, but it is loaded by
+// default: Chrome is on most computers, and without one its tool says how
+// to get one.
 // `undo` comes after `permissions`, so a call that is refused is not recorded.
-const DEFAULT: Entry[] = ["files", "shell", "jobs", "permissions", "undo", "models", "ask", "subagents", "skills", "instructions", "web", "sync", "naming", "show", "github", "openrouter"]
+const DEFAULT: Entry[] = ["files", "shell", "jobs", "permissions", "undo", "models", "ask", "subagents", "skills", "instructions", "web", "sync", "naming", "show", "browser", "github", "openrouter"]
 
 // The permissions plugin as the settings describe it. A project's own mode
 // wins over the global one, and its rules come after the global ones.

@@ -13,8 +13,9 @@ export type EventBodies = {
   // the size of the request and the reply, as the provider counted them.
   assistant_message: { text: string; toolCalls?: ToolCall[]; interrupted?: true; usage?: Usage }
   // The text the model reads for one tool call, and the tool's `details`,
-  // when it gave any, which only clients read (see ToolOutput).
-  tool_result: { callId: string; name: string; text: string; details?: Json }
+  // when it gave any, which only clients read, and the pictures it made,
+  // when it made any (see ToolOutput).
+  tool_result: { callId: string; name: string; text: string; details?: Json; images?: Attachment[] }
   turn_end: { reason: "completed" | "error" | "cancelled"; error?: string }
   // The owner switched model. It applies from the next model request.
   model_changed: { model: string }
@@ -69,7 +70,8 @@ export type Ask = (question: Question) => Promise<string | null>
 // A file the owner attached to a message, as evie keeps it: its full path,
 // in the project's `.evie/attachments/` folder or, for a session with no
 // project, in the data folder's; the name it was attached by; its type,
-// such as "image/png"; and its size, in bytes.
+// such as "image/png"; and its size, in bytes. A picture a tool made is
+// recorded with its result in the same shape, where the tool kept it.
 export type Attachment = { path: string; name: string; type: string; size: number }
 
 // What keeps the files attached to messages, for the server to take them
@@ -407,8 +409,12 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 // What a tool gives back: the text the model reads; or that text with
 // `details`, plain JSON that the log keeps beside the text for clients to
 // read, such as the files the show tool showed, and that is never sent to
-// the model.
-export type ToolOutput = string | { text: string; details?: Json }
+// the model; and with `images`, the full paths of pictures the tool made
+// and kept, such as a screenshot, each a PNG, JPEG, GIF or WebP file at
+// its path as it really is, with no link on the way, as `realpath` gives. A
+// model that takes images is shown them after the step's results, as an
+// owner's attached images are shown; any other is told where they are.
+export type ToolOutput = string | { text: string; details?: Json; images?: string[] }
 
 // Every tool has this one shape, built in or added by someone else. `run`
 // returns the text the model will read, with any details for clients. A failure the model can act on is
