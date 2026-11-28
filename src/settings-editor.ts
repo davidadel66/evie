@@ -196,17 +196,39 @@ export function settingsEditor(options: SettingsEditorOptions): SettingsEditorWi
   // on. A session already open keeps what it opened with until the server
   // starts again, so the change is pending until then.
   const trustedBefore = new Map<string, boolean>()
-  async function projectsOf(projects: readonly Project[]): Promise<SettingsView["projects"]> {
-    const { trust } = await options.files.now()
-    return projects.map((project) => {
-      const trusted = trust.includes(project.folder)
-      const before = trustedBefore.get(project.folder)
-      return { ...project, trusted, pending: before !== undefined && before !== trusted }
-    })
-  }
-  async function trustProject(id: unknown, trusted: unknown, projects: readonly Project[]) {
+  // A project's own model, as its settings file set it before the window
+  // first changed it, by its folder. Its sessions start with what the
+  // server started with until it starts again, so a change is pending.
+  const modelBefore = new Map<string, string | undefined>()
+  // A project a change names, by its id, from every project there is.
+  const projectIn = (projects: readonly Project[], id: unknown) => {
     const project = projects.find((each) => each.id === id)
     if (!project) throw new Error(`There is no project with the id "${String(id)}".`)
+    return project
+  }
+  async function projectsOf(projects: readonly Project[]): Promise<SettingsView["projects"]> {
+    const { trust } = await options.files.now()
+    return Promise.all(
+      projects.map(async (project) => {
+        const trusted = trust.includes(project.folder)
+        const before = trustedBefore.get(project.folder)
+        // A settings file that cannot be read sets no model, as far as the window is concerned.
+        const model = await options.files.modelSetting(project).catch(() => undefined)
+        const modelChanged = modelBefore.has(project.folder) && modelBefore.get(project.folder) !== model
+        return { ...project, trusted, pending: (before !== undefined && before !== trusted) || modelChanged, ...(model !== undefined && { model }) }
+      }),
+    )
+  }
+  async function setProjectModel(id: unknown, model: unknown, projects: readonly Project[]) {
+    const project = projectIn(projects, id)
+    if (model !== null && (typeof model !== "string" || model.trim() === "")) {
+      throw new Error("`model` is the name of a model, such as anthropic/claude-sonnet-5.5, or null for evie's default.")
+    }
+    if (!modelBefore.has(project.folder)) modelBefore.set(project.folder, await options.files.modelSetting(project))
+    await options.files.setModel(project, model === null ? null : model.trim())
+  }
+  async function trustProject(id: unknown, trusted: unknown, projects: readonly Project[]) {
+    const project = projectIn(projects, id)
     if (typeof trusted !== "boolean") throw new Error("`trusted` is true to trust the project's own settings, or false not to.")
     if (!trustedBefore.has(project.folder)) trustedBefore.set(project.folder, (await options.files.now()).trust.includes(project.folder))
     await (trusted ? options.files.trust(project.folder) : options.files.untrust(project.folder))
@@ -221,6 +243,7 @@ export function settingsEditor(options: SettingsEditorOptions): SettingsEditorWi
         plugins: listedPlugins,
         instructions: text,
         projects: listedProjects,
+        model: { ...(options.files.model !== undefined && { name: options.files.model }), environment: Boolean(options.env.EVIE_MODEL?.trim()) },
         restart: [...listedKeys, ...listedProjects].some((each) => each.pending) || listedPlugins.some((plugin) => plugin.listed !== plugin.loaded),
         started,
       }
@@ -230,9 +253,10 @@ export function settingsEditor(options: SettingsEditorOptions): SettingsEditorWi
       if ("addPlugin" in change) return addPlugin(pluginName(change.addPlugin))
       if ("removePlugin" in change) return options.files.removePlugin(pluginName(change.removePlugin))
       if ("instructions" in change) return saveInstructions(change.instructions)
+      if ("project" in change && "model" in change) return setProjectModel(change.project, change.model, projects)
       if ("project" in change) return trustProject(change.project, change.trusted, projects)
       throw new Error(
-        'A change is one of: { "key": ..., "value": ... }, { "addPlugin": ... }, { "removePlugin": ... }, { "instructions": ... } or { "project": ..., "trusted": ... }.',
+        'A change is one of: { "key": ..., "value": ... }, { "addPlugin": ... }, { "removePlugin": ... }, { "instructions": ... }, { "project": ..., "trusted": ... } or { "project": ..., "model": ... }.',
       )
     },
     // The settings are checked first, as the server will load them when it
@@ -244,6 +268,7 @@ export function settingsEditor(options: SettingsEditorOptions): SettingsEditorWi
       if (problem !== undefined) throw new Error(`evie's server was not restarted, since it would not start again. ${problem}`)
       setTimeout(options.restart, 0)
     },
+    forget: (folder) => options.files.forget(folder),
     close() {
       for (const each of running) each.stop("stopping")
     },

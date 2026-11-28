@@ -16,6 +16,8 @@ import { branchOf, createProjects, inGit, keepEvieOutOfGit, makeProject } from "
 import { createQuestions } from "./questions.ts"
 import { createAttachments } from "./attachments.ts"
 import { listProjectFiles } from "./project-files.ts"
+import { readUsage } from "./usage.ts"
+import { readProjectInstructions, writeProjectInstructions } from "./instructions.ts"
 import { countStorage, deleteStorage, listStorage, readStorage, storageFileAt } from "./storage.ts"
 import { openStore } from "./store.ts"
 import { createSummaries, nameOf } from "./summaries.ts"
@@ -873,11 +875,45 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
   async function deleteSession(input: Commands["delete_session"]["input"]): Promise<Commands["delete_session"]["output"]> {
     listedSession(input.session, "Delete")
     refuseWhileRunning(input.session, "deleted")
-    const family = [input.session, ...subagentsOf(input.session)]
+    return { leftOver: await deleteFamily(input.session) }
+  }
+
+  // Removes a project from evie: every session in it is deleted for good,
+  // as `delete_session` deletes one, then the project itself, and the
+  // settings forget its folder. The folder is never touched. Refused,
+  // naming the session, while anything runs in one of its sessions, so that
+  // nothing is deleted.
+  async function removeProject(input: Commands["remove_project"]["input"]): Promise<Commands["remove_project"]["output"]> {
+    const project = projectFor(input.project)
+    const roots = projects.sessionsIn(project.id)
+    for (const session of roots) {
+      const what = opening.has(session) ? "it is opening" : runningIn(session)
+      if (what !== undefined) {
+        throw new Error(`${project.name} cannot be removed while one of its sessions, ${session}, is busy: ${what}. Wait until it has finished, or stop it, then try again.`)
+      }
+    }
+    const leftOver: string[] = []
+    for (const session of roots) leftOver.push(...(await deleteFamily(session)))
+    projects.removeProject(project.id)
+    // What was set up for it is forgotten only now: deleting its sessions
+    // told its plugins.
+    scopes.delete(project.id)
+    built.delete(project.id)
+    if (options.settings) {
+      await options.settings.forget(project.folder).catch((cause) => leftOver.push(`evie's settings still name ${project.folder}, as trusted or with permission rules: ${reasonOf(cause)}`))
+    }
+    return { removed: roots.length, leftOver: [...new Set(leftOver)] }
+  }
+
+  // Deletes a session and its subagents' sessions for good, once it is
+  // known that nothing runs in them, and gives back, a sentence each, what
+  // could not be removed of the files kept for them.
+  async function deleteFamily(session: string): Promise<string[]> {
+    const family = [session, ...subagentsOf(session)]
     // The plugins told are those set up already for the projects it ran in:
     // the global ones, its project's, and those of any it was moved from.
-    const ranIn = new Set([projects.projectOf(input.session)?.id ?? null, null])
-    for (const event of log.events(input.session)) if (event.type === "moved") ranIn.add(event.body.from)
+    const ranIn = new Set([projects.projectOf(session)?.id ?? null, null])
+    for (const event of log.events(session)) if (event.type === "moved") ranIn.add(event.body.from)
     const scopes = new Set([...ranIn].flatMap((id) => built.get(id) ?? []))
     const stopped = family.flatMap((id) => {
       const each = sessions.get(id)
@@ -891,8 +927,8 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
         projects.remove(id)
       }
     })()
-    summaries.forget(input.session)
-    deliver({ type: "deleted", session: input.session })
+    summaries.forget(session)
+    deliver({ type: "deleted", session: session })
     await Promise.all(stopped)
     // Then the files kept for them, once they are gone from the database, so
     // that a session is never left without them: the core's own, the saved
@@ -907,7 +943,7 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
       await rm(attached, { recursive: true, force: true }).catch((cause) => leftOver.push(`The files attached in ${attached} could not be removed: ${reasonOf(cause)}`))
       for (const scope of scopes) leftOver.push(...(await scope.hooks.sessionDeleted(id)))
     }
-    return { leftOver: [...new Set(leftOver)] }
+    return [...new Set(leftOver)]
   }
 
   // Refuses to change a session while anything runs in it, or while it is
@@ -1284,6 +1320,8 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
           return (await moveSession(command)) as Output
         case "delete_session":
           return (await deleteSession(command)) as Output
+        case "remove_project":
+          return (await removeProject(command)) as Output
         case "set_project_look":
           return projects.setIcon(command.project, command.icon, command.colour) as Output
         case "list_storage":
@@ -1302,6 +1340,12 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
           return (await readGitStatus(projectFor(command.project), typeof command.base === "string" ? command.base : undefined)) as Output
         case "list_dashboards":
           return { dashboards: await dashboardsOf(projectFor(command.project)) } as Output
+        case "read_usage":
+          return readUsage(db, projectFor(command.project).id) as Output
+        case "read_instructions":
+          return (await readProjectInstructions(projectFor(command.project).folder, home)) as Output
+        case "write_instructions":
+          return (await writeProjectInstructions(projectFor(command.project).folder, home, command.text)) as Output
         default:
           // Reached only by a client that is not type-checked.
           throw new Error(`Unknown command "${(command as { type: unknown }).type}".`)

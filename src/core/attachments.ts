@@ -89,18 +89,8 @@ export function createAttachments(options: {
       const refused = refusal(session, name)
       if (refused !== undefined) throw new Error(refused)
       if (bytes.byteLength > ATTACHMENT_LIMIT) throw new Error(`${name} is larger than the ${ATTACHMENT_LIMIT / 1024 / 1024} MB a file attached can be.`)
-      const root = rootFor(session)
-      const day = await folderAt(root, today())
-      const kept = shownName(name)
-      for (let count = 1; ; count++) {
-        const path = join(day, count === 1 ? kept : numbered(kept, count))
-        try {
-          await writeFile(path, bytes, { flag: "wx" })
-          return { path, name: basename(path), type: kindOf(path, bytes), size: bytes.byteLength }
-        } catch (cause) {
-          if ((cause as { code?: string }).code !== "EEXIST") throw cause
-        }
-      }
+      const path = await writeNew(await folderAt(rootFor(session), today()), shownName(name), bytes)
+      return { path, name: basename(path), type: kindOf(path, bytes), size: bytes.byteLength }
     },
     async open(session, path) {
       if (options.projectOf(session) === undefined) return undefined
@@ -129,6 +119,16 @@ export function createAttachments(options: {
       })
     },
   }
+}
+
+// A picture a tool made, as its result records it: the file at `path`,
+// which is its full path as it really is, with its name, its kind, read
+// from its bytes, and its size; or nothing when no PNG, JPEG, GIF or WebP
+// picture is kept there.
+export function pictureAt(path: string): Attachment | undefined {
+  if (typeof path !== "string" || !isAbsolute(path) || !isKept(path)) return undefined
+  const picture = pictureIn(keptBytes(path))
+  return picture === undefined ? undefined : { path, name: basename(path), type: picture.type, size: lstatSync(path).size }
 }
 
 // Whether a file is one evie kept, as it kept it: there, at its path as it
@@ -243,6 +243,21 @@ export function pictureIn(bytes: Uint8Array): { type: string; width: number; hei
 export function today(): string {
   const now = new Date()
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`
+}
+
+// Writes a new file in `folder`, by `name`, or by the name with a number
+// added when that is taken, as `plan-2.pdf`, so that no file is replaced,
+// and gives back its path.
+export async function writeNew(folder: string, name: string, bytes: Uint8Array): Promise<string> {
+  for (let count = 1; ; count++) {
+    const path = join(folder, count === 1 ? name : numbered(name, count))
+    try {
+      await writeFile(path, bytes, { flag: "wx" })
+      return path
+    } catch (cause) {
+      if ((cause as { code?: string }).code !== "EEXIST") throw cause
+    }
+  }
 }
 
 // A name with a number before its ending, as `plan-2.pdf`.

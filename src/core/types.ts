@@ -13,8 +13,9 @@ export type EventBodies = {
   // the size of the request and the reply, as the provider counted them.
   assistant_message: { text: string; toolCalls?: ToolCall[]; interrupted?: true; usage?: Usage }
   // The text the model reads for one tool call, and the tool's `details`,
-  // when it gave any, which only clients read (see ToolOutput).
-  tool_result: { callId: string; name: string; text: string; details?: Json }
+  // when it gave any, which only clients read, and the pictures it made,
+  // when it made any (see ToolOutput).
+  tool_result: { callId: string; name: string; text: string; details?: Json; images?: Attachment[] }
   turn_end: { reason: "completed" | "error" | "cancelled"; error?: string }
   // The owner switched model. It applies from the next model request.
   model_changed: { model: string }
@@ -69,7 +70,8 @@ export type Ask = (question: Question) => Promise<string | null>
 // A file the owner attached to a message, as evie keeps it: its full path,
 // in the project's `.evie/attachments/` folder or, for a session with no
 // project, in the data folder's; the name it was attached by; its type,
-// such as "image/png"; and its size, in bytes.
+// such as "image/png"; and its size, in bytes. A picture a tool made is
+// recorded with its result in the same shape, where the tool kept it.
 export type Attachment = { path: string; name: string; type: string; size: number }
 
 // What keeps the files attached to messages, for the server to take them
@@ -217,7 +219,10 @@ export type Request = {
 // prompt cache, which is charged at a fraction of the usual price, and
 // `cacheWriteTokens` how much it stored there for next time. Both are part
 // of `inputTokens`, and are given only when the provider reports them.
-export type Usage = { inputTokens: number; outputTokens: number; cachedTokens?: number; cacheWriteTokens?: number }
+// `cost` is what the request was charged, in US dollars, when the provider
+// says; replies made before evie recorded it, and providers that do not
+// say, have none.
+export type Usage = { inputTokens: number; outputTokens: number; cachedTokens?: number; cacheWriteTokens?: number; cost?: number }
 
 // What a provider streams back: pieces of text as they are written, each
 // tool call once it is complete, and one finish chunk at the end. A request
@@ -407,8 +412,12 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 // What a tool gives back: the text the model reads; or that text with
 // `details`, plain JSON that the log keeps beside the text for clients to
 // read, such as the files the show tool showed, and that is never sent to
-// the model.
-export type ToolOutput = string | { text: string; details?: Json }
+// the model; and with `images`, the full paths of pictures the tool made
+// and kept, such as a screenshot, each a PNG, JPEG, GIF or WebP file at
+// its path as it really is, with no link on the way, as `realpath` gives. A
+// model that takes images is shown them after the step's results, as an
+// owner's attached images are shown; any other is told where they are.
+export type ToolOutput = string | { text: string; details?: Json; images?: string[] }
 
 // Every tool has this one shape, built in or added by someone else. `run`
 // returns the text the model will read, with any details for clients. A failure the model can act on is
@@ -756,6 +765,26 @@ export type ListedProject = Project & { branch?: string; git?: boolean; fromHome
 // design system, where each is a muted earthy tone.
 export type ProjectColour = "moss" | "mustard" | "maroon" | "rust" | "slate" | "plum"
 
+// What was used in one stretch of time, as `read_usage` gives it. `cost` adds
+// up only the replies that have one; `unpriced` is how many replies in the
+// stretch have none, such as those made before evie recorded it, so a client
+// can say the cost is short by them.
+export type UsagePeriod = { sessions: number; replies: number; inputTokens: number; outputTokens: number; cachedTokens: number; cost: number; unpriced: number }
+export type ProjectUsage = { today: UsagePeriod; week: UsagePeriod; month: UsagePeriod; all: UsagePeriod }
+
+// A project's instructions, as `read_instructions` gives them. `repo` is the
+// repository's file the model is given: its name in the project folder, its
+// text, and whether the text was cut at the size limit. `ignored` names a
+// later file that also has text, which is not used: `CLAUDE.md` beside an
+// `AGENTS.md`. `notes` are the owner's own, written whole. `canWrite` is
+// false when notes cannot be kept for this project.
+export type ProjectInstructions = {
+  repo?: { name: string; text: string; cut: boolean }
+  ignored: string[]
+  notes: string
+  canWrite: boolean
+}
+
 // ---- Storage --------------------------------------------------------------------
 
 // One thing in a project's `.evie/` folder, as a workspace's Storage lists
@@ -828,20 +857,30 @@ export type SettingsView = {
   keysPrivate: boolean
   plugins: { name: string; listed: boolean; loaded: boolean; added: boolean }[]
   instructions: string
-  projects: (Project & { trusted: boolean; pending: boolean })[]
+  // Each project, whether its own settings file is trusted, and the model
+  // that file sets, when it sets one and is trusted. `pending` is true when
+  // either was changed since the server started, which its sessions see
+  // once it starts again.
+  projects: (Project & { trusted: boolean; pending: boolean; model?: string })[]
+  // The model sessions start with unless their project sets its own, as the
+  // server started with it, when one is set. `environment` is true when
+  // EVIE_MODEL set it, which wins over a project's own model too.
+  model: { name?: string; environment: boolean }
   restart: boolean
   started: number
 }
 
 // One change to the settings: a key set to a value, or cleared with null;
 // a plugin file added, by its path, or one so added taken off again; the
-// owner's instruction file saved; or a project, by its id, trusted or not.
+// owner's instruction file saved; a project, by its id, trusted or not; or
+// a trusted project's own model set, or cleared with null.
 export type SettingsChange =
   | { key: string; value: string | null }
   | { addPlugin: string }
   | { removePlugin: string }
   | { instructions: string }
   | { project: string; trusted: boolean }
+  | { project: string; model: string | null }
 
 // What carries out the settings commands, given to the core by the program
 // that runs it, which knows its settings files and how to start the server
@@ -854,6 +893,10 @@ export type SettingsEditor = {
   change(change: SettingsChange, projects: readonly Project[]): Promise<void>
   // Starts the server again, when `started` is this server's.
   restart(started: number): Promise<void>
+  // Forgets a project's folder, as its project is removed from evie: takes
+  // it off the trusted and untrusted lists, and drops the permission rules
+  // kept for it.
+  forget(folder: string): Promise<void>
 }
 
 // ---- The client interface -------------------------------------------------------
@@ -1149,6 +1192,20 @@ export type Commands = {
     input: { session: string }
     output: { leftOver: string[] }
   }
+  // Removes a project from evie for good. Each of its sessions is deleted
+  // as `delete_session` deletes one, with its subagents and the files kept
+  // for them, and every client is sent a `deleted` event for it; then the
+  // project is forgotten, and the settings take its folder off the trusted
+  // and untrusted lists and drop the permission rules kept for it. The
+  // project's folder, its `.evie` folder too, is never touched. Refused,
+  // naming the session, while anything runs in one of its sessions or one
+  // is opening, and then nothing is deleted. `removed` is how many sessions
+  // were deleted, not counting subagents; `leftOver` is as for
+  // `delete_session`.
+  remove_project: {
+    input: { project: string }
+    output: { removed: number; leftOver: string[] }
+  }
   // Sets how a project is drawn, as the owner picked it: `icon` is the name
   // of an icon in the Phosphor set, in lower case with dashes, such as
   // "folder" or "cooking-pot", and `colour` one of the six project colours.
@@ -1232,6 +1289,31 @@ export type Commands = {
   list_dashboards: {
     input: { project: string }
     output: { dashboards: DashboardEntry[] }
+  }
+  // What a workspace has used, summed from its sessions' logs, subagents
+  // included: for today (since midnight on the server's clock), the last 7
+  // days, the last 30 days, and all time. Only replies in the logs are
+  // counted: the summaries compaction writes and the names given to sessions
+  // are not logged, so they are not.
+  read_usage: {
+    input: { project: string }
+    output: ProjectUsage
+  }
+  // What a project tells the model about how to work in it: the repository's
+  // own `AGENTS.md` or `CLAUDE.md` in use, which evie reads and never
+  // writes, and the owner's notes for the project, kept in
+  // `.evie/instructions.md`.
+  read_instructions: {
+    input: { project: string }
+    output: ProjectInstructions
+  }
+  // Replaces the owner's notes for a project, from the next message on. Notes
+  // with nothing but spaces remove the file. Refused when the notes are
+  // longer than 32 KiB, or when the project's `.evie` folder is a link or is
+  // inside evie's data folder. The repository's own file is never written.
+  write_instructions: {
+    input: { project: string; text: string }
+    output: void
   }
 }
 

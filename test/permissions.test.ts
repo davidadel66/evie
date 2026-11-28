@@ -6,7 +6,7 @@ import { dirname, join } from "node:path"
 import { followLinks } from "../src/plugins/guard.ts"
 import { loadSettingsFiles, permissions, type PermissionsOptions, type Plugin, type Rule } from "../src/index.ts"
 import { actsOf, effectFor } from "../src/plugins/permissions/rules.ts"
-import { partsOf } from "../src/plugins/permissions/shell.ts"
+import { partsOf, placesIn } from "../src/plugins/permissions/shell.ts"
 import { say, startEvie, stored, type Run } from "./support/harness.ts"
 import { scriptedProvider, type ScriptedCall, type ScriptedReply } from "./support/scripted-provider.ts"
 
@@ -19,7 +19,7 @@ afterEach(async () => {
 // a file or runs a command: each only records that it ran.
 function standIns() {
   const ran: string[] = []
-  const names = ["read", "grep", "glob", "write", "edit", "patch", "shell", "web_fetch", "deploy", "show"]
+  const names = ["read", "grep", "glob", "write", "edit", "patch", "shell", "web_fetch", "deploy", "show", "screenshot"]
   const plugin: Plugin = {
     name: "stand-ins",
     setup(host) {
@@ -262,6 +262,39 @@ test("show is reading each file it is given: a file inside the project is shown 
     "show out/chart.png /somewhere/else/plot.png",
     "show out/chart.png /somewhere/else/plot.png",
   ])
+})
+
+const screenshotOf = (input: Record<string, unknown>): ScriptedCall => ({ name: "screenshot", input })
+
+test("a picture of a web page is using the web, and asks nothing; one of a file is reading its folder, so one from outside the project asks first, saying so", async () => {
+  const { attempt, asked, ran, mode } = await start()
+  for (const each of ["read-only", "manual", "auto"]) {
+    await mode(each)
+    expect(await attempt(screenshotOf({ url: "http://localhost:3000/" }))).toBe("done")
+    expect(await attempt(screenshotOf({ path: "mockup/index.html" }))).toBe("done")
+  }
+  expect(asked).toEqual([])
+
+  for (const each of ["manual", "auto"]) {
+    await mode(each)
+    expect(await attempt(screenshotOf({ path: "/somewhere/else/page.html" }), YES)).toBe("done")
+    expect(asked.at(-1)?.text).toBe(
+      "Let evie open /somewhere/else/page.html in a browser, which is outside the project? The page can load the files in /somewhere/else and the folders inside it, except hidden ones.",
+    )
+  }
+  await mode("read-only")
+  expect(await attempt(screenshotOf({ path: "/somewhere/else/page.html" }))).toStartWith("Not allowed: evie is in read-only mode")
+
+  expect(asked).toHaveLength(2)
+  expect(ran).toHaveLength(8)
+})
+
+test("when a rule asks before using the web, a picture of a web page asks about the address", async () => {
+  const { attempt, asked } = await start({ mode: "auto", rules: [{ action: "web", effect: "ask" }] })
+
+  expect(await attempt(screenshotOf({ url: "https://example.com/beds" }), YES)).toBe("done")
+
+  expect(asked.at(-1)?.text).toBe("Let evie open https://example.com/beds in a browser?")
 })
 
 test("a rule that denies reading a file stops show from showing it too", async () => {
@@ -835,6 +868,74 @@ test("in auto mode any command runs without asking inside the project and the te
     expect(await attempt(call)).toBe("done")
   }
   expect(asked).toEqual([])
+})
+
+test("in auto mode the pattern a search is given, and a sed or awk script, is not a place, while the files they read still are", async () => {
+  const { attempt, asked } = await start({ mode: "auto" })
+  const searches = [
+    'grep -n "// ---- Storage" src/core/types.ts',
+    "rg '/api/v1' src",
+    "grep -A 3 '/etc/hosts' notes.md",
+    "grep -e x -e '/opt' src",
+    'git grep "/usr/lib"',
+    "sed -n '/start/,/end/p' notes.md",
+    "awk '/^#/ { print }' notes.md",
+  ]
+  for (const command of searches) expect(await attempt(shell(command))).toBe("done")
+  expect(asked).toEqual([])
+
+  for (const command of ["grep -n x /somewhere/else/notes.md", "grep -e x /somewhere/else", "rg --files /somewhere/else", "sed -f /somewhere/else/edit.sed notes.md"]) {
+    await attempt(shell(command), NO)
+  }
+  // Each is asked about; a place that is not there is named by the folder it would be in.
+  expect(asked.map((question) => question.text.split("\n").at(-1))).toEqual([
+    "It works outside the project, in /somewhere/else.",
+    "It works outside the project, in /somewhere.",
+    "It works outside the project, in /somewhere.",
+    "It works outside the project, in /somewhere/else.",
+  ])
+})
+
+test("a search never hides a place it reads behind its pattern: options that take no value, joined options, an empty pattern, values written onto their option and redirects", () => {
+  const reads: [string, string][] = [
+    ["grep -v '^#' /etc/hosts", "/etc/hosts"],
+    ["grep -F x /etc/hosts", "/etc/hosts"],
+    ["grep -T x /etc/hosts", "/etc/hosts"],
+    ["grep --color x /etc/hosts", "/etc/hosts"],
+    ["rg -v x /etc", "/etc"],
+    ["rg -F x /etc", "/etc"],
+    ["grep -v KEY .env", ".env"],
+    ["git grep --no-index -v x /etc/passwd", "/etc/passwd"],
+    ["gawk -M '{print}' /etc/passwd", "/etc/passwd"],
+    ["grep -v -f /etc/pats src", "/etc/pats"],
+    ["grep -rf /etc/pats src", "/etc/pats"],
+    ["grep -vf /etc/pats src", "/etc/pats"],
+    ["grep '' /etc/passwd", "/etc/passwd"],
+    ['grep -rn "" /etc', "/etc"],
+    ["awk -F, '{print $1}' /etc/passwd", "/etc/passwd"],
+    ["awk -F= '{print $2}' .env", ".env"],
+    ["awk --field-separator=, '{print}' /etc/passwd", "/etc/passwd"],
+    ["grep -efoo /etc/shadow", "/etc/shadow"],
+    ["rg -efoo /etc", "/etc"],
+    ["sed -es/a/b/ /etc/hosts", "/etc/hosts"],
+    ["grep --exclude-from=/etc/x p src", "/etc/x"],
+    ["rg --ignore-file /etc/x foo src", "/etc/x"],
+    ["grep </etc/passwd root", "/etc/passwd"],
+    ["grep < /etc/passwd root", "/etc/passwd"],
+    ["sed -i '' 's/a/b/' /etc/hosts", "/etc/hosts"],
+  ]
+  for (const [command, place] of reads) expect({ command, places: placesIn(command) }).toEqual({ command, places: expect.arrayContaining([place]) })
+
+  const patterns: [string, string][] = [
+    ['grep -n "// ---- Storage" src/core/types.ts', "// ---- Storage"],
+    ["rg --max-depth 2 '/api' src", "/api"],
+    ["rg -r '$1' '/api/v1' src", "/api/v1"],
+    ["grep --binary-files=text '/etc' src", "/etc"],
+    ["awk -v n=1 '/^#/' notes.md", "/^#/"],
+    ["awk -F, '/^#/' notes.md", "/^#/"],
+    ["grep -A3 '/opt' notes.md", "/opt"],
+  ]
+  for (const [command, pattern] of patterns) expect({ command, places: placesIn(command) }).not.toEqual({ command, places: expect.arrayContaining([pattern]) })
 })
 
 test("in auto mode a place built from a variable is not asked about, as OpenCode does not, since it cannot be told before the command runs", async () => {

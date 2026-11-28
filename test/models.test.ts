@@ -40,6 +40,19 @@ test("any other model is given edit and write, and not patch, with the base prom
   expect(provider.requests[0]?.system).not.toContain("use patch")
 })
 
+test("every model is told to change files only with its file tools, and to read what a plan rests on before proposing it", async () => {
+  for (const model of ["openai/gpt-5", "anthropic/claude-sonnet-4.6"]) {
+    const { run, provider } = await start(model)
+    await say(run, "hi")
+    const system = provider.requests[0]!.system
+    expect(system).toContain("Write and change a file's text only with the file tools, never through the shell")
+    expect(system).toContain("Before you propose a plan or a decision, read the code each part of it rests on")
+    expect(system).toContain("keep a setting or a file where the system already keeps its kind")
+    await run.stop()
+    stop = undefined
+  }
+})
+
 test("the system prompt says which project and folder the session is in", async () => {
   const { run, provider } = await start("anthropic/claude-sonnet-4.6")
   const general = await run.evie.send({ type: "open_session" })

@@ -3,12 +3,14 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { startServer, type Command, type Evie } from "../src/index.ts"
-import { openConnection } from "../web/src/connection.ts"
+import { openConnection, type Connection } from "../web/src/connection.ts"
 import { openSessions, type Sessions } from "../web/src/sessions.ts"
 import { deleteWords, openStorage, type Storage, type StorageState } from "../web/src/storage.ts"
 import { storageShown } from "../web/src/shown.ts"
+import { openProjectInstructions } from "../web/src/project-instructions.ts"
+import { cachedWords, costWords, openProjectUsage, tokenWords } from "../web/src/project-usage.ts"
 import { followLooks, keptLook, onLooks } from "../web/src/project-look.ts"
-import { makeWorkspace, pickIcon } from "../web/src/workspace-actions.ts"
+import { makeWorkspace, pickIcon, removeWorkspace } from "../web/src/workspace-actions.ts"
 import { scriptedProvider } from "./support/scripted-provider.ts"
 import { serveEvie } from "./support/served.ts"
 
@@ -322,4 +324,84 @@ test("a listing still on its way when its folder is deleted is dropped, so the f
   await Bun.sleep(50)
 
   expect([...storage.state().folders.keys()]).toEqual([""])
+})
+
+test("a workspace's instructions are read once connected, and notes written are kept on the server and not taken away by a read", async () => {
+  const { connection, project, served } = await start()
+  await writeFile(join(served.run.projectFolder, "CLAUDE.md"), "Team rules.")
+  const view = openProjectInstructions(connection, project)
+  cleanups.push(async () => view.close())
+  while (view.state().read === undefined && view.state().problem === undefined) await Bun.sleep(5)
+  expect(view.state().read).toEqual({ repo: { name: "CLAUDE.md", text: "Team rules.", cut: false }, ignored: [], notes: "", canWrite: true })
+
+  view.edit("Ask before pushing.")
+  expect(view.state().draft).toBe("Ask before pushing.")
+  expect(await view.save()).toBeUndefined()
+  while (view.state().read?.notes !== "Ask before pushing.\n") await Bun.sleep(5)
+  expect(view.state().draft).toBeUndefined()
+  expect(await Bun.file(join(served.run.projectFolder, ".evie", "instructions.md")).text()).toBe("Ask before pushing.\n")
+  expect(await Bun.file(join(served.run.projectFolder, "CLAUDE.md")).text()).toBe("Team rules.")
+})
+
+test("notes the server refuses stay as a draft, and the server's words come back", async () => {
+  const { connection, project } = await start()
+  const view = openProjectInstructions(connection, project)
+  cleanups.push(async () => view.close())
+  while (view.state().read === undefined && view.state().problem === undefined) await Bun.sleep(5)
+
+  view.edit("x".repeat(33 * 1024))
+
+  expect(await view.save()).toContain("Shorten them and save again.")
+  expect(view.state().draft).toHaveLength(33 * 1024)
+})
+
+test("a workspace's usage is read once connected, and again when asked", async () => {
+  const { connection, project, served } = await start()
+  const view = openProjectUsage(connection, project)
+  cleanups.push(async () => view.close())
+  while (view.state().read === undefined && view.state().problem === undefined) await Bun.sleep(5)
+  expect(view.state().problem).toBeUndefined()
+  expect(view.state().read!.all.replies).toBe(0)
+  expect(served.run.project!.id).toBe(project)
+})
+
+test("a refresh that fails says so, and keeps the numbers read before; the next that works clears it", async () => {
+  let fail = false
+  const evie = { send: async () => (fail ? Promise.reject(new Error("The log could not be read.")) : { today: PERIOD, week: PERIOD, month: PERIOD, all: PERIOD }) } as unknown as Evie
+  const connection = { state: () => ({ status: "connected", evie }), subscribe: () => () => {}, signIn: async () => undefined, close: async () => {} } as unknown as Connection
+  const view = openProjectUsage(connection, "p1")
+  cleanups.push(async () => view.close())
+  while (view.state().read === undefined) await Bun.sleep(1)
+
+  fail = true
+  view.refresh()
+  while (view.state().problem === undefined) await Bun.sleep(1)
+  expect(view.state()).toEqual({ read: { today: PERIOD, week: PERIOD, month: PERIOD, all: PERIOD }, problem: "The log could not be read." })
+
+  fail = false
+  view.refresh()
+  while (view.state().problem !== undefined) await Bun.sleep(1)
+  expect(view.state().read).toBeDefined()
+})
+
+const PERIOD = { sessions: 1, replies: 2, inputTokens: 300, outputTokens: 20, cachedTokens: 0, cost: 0.01, unpriced: 0 }
+
+test("tokens are put in short words, a small cost is not shown as nothing, and the cache's share is a percentage", () => {
+  expect([0, 950, 999.7, 1234, 12_345, 123_456, 999_700, 2_100_000].map(tokenWords)).toEqual(["0", "950", "1k", "1.23k", "12.3k", "123k", "1M", "2.1M"])
+  expect([0, 3e-7, 0.0004, 0.5, 4.123].map(costWords)).toEqual(["$0.00", "<$0.000001", "$0.0004", "$0.50", "$4.12"])
+  expect(cachedWords({ sessions: 1, replies: 1, inputTokens: 200, outputTokens: 1, cachedTokens: 182, cost: 0, unpriced: 0 })).toBe("91%")
+  expect(cachedWords({ sessions: 0, replies: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, cost: 0, unpriced: 0 })).toBeUndefined()
+})
+
+test("removing a workspace gives back how many sessions went once the list of projects no longer has it; a refusal comes back in the server's words", async () => {
+  const { served, connection } = await start()
+  const sessions = listOf(connection)
+  while (connection.state().status !== "connected") await Bun.sleep(5)
+  while (!sessions.state().projectsListed) await Bun.sleep(5)
+  const project = served.run.project!
+
+  expect(await removeWorkspace(connection, sessions, project.id)).toEqual({ removed: 1, leftOver: [] })
+  expect(sessions.state().projects.some((each) => each.id === project.id)).toBe(false)
+
+  expect(await removeWorkspace(connection, sessions, project.id)).toEqual({ problem: `There is no project with the id "${project.id}".` })
 })

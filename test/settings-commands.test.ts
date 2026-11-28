@@ -4,8 +4,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { loadSettings, loadSettingsFiles } from "../src/index.ts"
 import { endOf, settingsEditor } from "../src/settings-editor.ts"
-import { startEvie } from "./support/harness.ts"
-import { scriptedProvider } from "./support/scripted-provider.ts"
+import type { Plugin } from "../src/index.ts"
+import { say, startEvie } from "./support/harness.ts"
+import { scriptedProvider, type ScriptedReply } from "./support/scripted-provider.ts"
 
 // The settings window's commands, as the server carries them out: what
 // they read from the data folder's files and what they write there. Each
@@ -193,7 +194,7 @@ test("with no list in evie.json, a plugin file added goes after the built-in one
 
   expect(JSON.parse(await readFile(join(home, "evie.json"), "utf8"))).toEqual({ model: "made-up/model", addPlugins: [greeter] })
   expect(added.plugins.map((plugin) => plugin.name)).toEqual([
-    ...["files", "shell", "jobs", "permissions", "undo", "models", "ask", "subagents", "skills", "instructions", "web", "sync", "naming", "show", "github", "openrouter"],
+    ...["files", "shell", "jobs", "permissions", "undo", "models", "ask", "subagents", "skills", "instructions", "web", "sync", "naming", "show", "browser", "github", "openrouter"],
     greeter,
   ])
 })
@@ -355,13 +356,102 @@ test("a project trusted from the window is not asked about again: its next sessi
   expect(second.notices).toEqual([])
 })
 
+test("a project removed from evie is forgotten by the settings: off the trusted list, with its saved permission rules, and other projects' stay", async () => {
+  const rule = (folder: string) => ({ action: "edit", match: `${folder}/**`, effect: "allow" })
+  const { run, home } = await start({ settings: { plugins: ["ask"], trust: ["/elsewhere"], untrusted: ["/declined"], permissions: { projects: { "/elsewhere": [rule("/elsewhere")] } } } })
+  const project = run.project!
+  const file = async () => JSON.parse(await readFile(join(home, "evie.json"), "utf8"))
+  await run.evie.send({ type: "change_settings", project: project.id, trusted: true })
+  const now = await file()
+  now.permissions.projects[project.folder] = [rule(project.folder)]
+  await writeFile(join(home, "evie.json"), JSON.stringify(now))
+
+  await run.evie.send({ type: "remove_project", project: project.id })
+
+  expect(await file()).toEqual({ plugins: ["ask"], trust: ["/elsewhere"], untrusted: ["/declined"], permissions: { projects: { "/elsewhere": [rule("/elsewhere")] } } })
+  expect((await run.evie.send({ type: "read_settings" })).projects).toEqual([])
+})
+
+test("a trusted project's own model is set from the window in its .evie/evie.json, applies once the server starts again, and is cleared back to evie's default", async () => {
+  const { run, home } = await start({ settings: { plugins: ["ask"], model: "maker/everyday" } })
+  const project = run.project!
+  const own = join(project.folder, ".evie", "evie.json")
+  await mkdir(join(project.folder, ".evie"), { recursive: true })
+  await writeFile(own, JSON.stringify({ sync: "none" }))
+  const before = await run.evie.send({ type: "read_settings" })
+  expect(before.model).toEqual({ name: "maker/everyday", environment: false })
+
+  const untrusted = await run.evie.send({ type: "change_settings", project: project.id, model: "maker/careful" }).catch((cause: Error) => cause.message)
+  expect(untrusted).toBe(`${project.name} is not trusted, so its own settings file, where its model is kept, is not used. Trust it first, then set its model.`)
+
+  await run.evie.send({ type: "change_settings", project: project.id, trusted: true })
+  const set = await run.evie.send({ type: "change_settings", project: project.id, model: "maker/careful" })
+  expect(JSON.parse(await readFile(own, "utf8"))).toEqual({ sync: "none", model: "maker/careful" })
+  expect(set.projects).toEqual([{ ...project, trusted: true, pending: true, model: "maker/careful" }])
+  // Once the server starts again, the project's sessions start with it.
+  const restarted = await loadSettingsFiles({ env: { EVIE_HOME: home } })
+  expect((await restarted.projectSettings(project)).model).toBe("maker/careful")
+
+  const empty = await run.evie.send({ type: "change_settings", project: project.id, model: " " }).catch((cause: Error) => cause.message)
+  expect(empty).toBe("`model` is the name of a model, such as anthropic/claude-sonnet-5.5, or null for evie's default.")
+  const cleared = await run.evie.send({ type: "change_settings", project: project.id, model: null })
+  expect(JSON.parse(await readFile(own, "utf8"))).toEqual({ sync: "none" })
+  expect(cleared.projects).toEqual([{ ...project, trusted: true, pending: true }])
+})
+
+test("a project's model is not written through a .evie folder that is a link, and one set where evie runs says so", async () => {
+  const { run } = await start({ settings: { plugins: ["ask"] } }, { EVIE_MODEL: "maker/forced" })
+  const project = run.project!
+  const elsewhere = await tempFolder("evie-elsewhere-")
+  await symlink(elsewhere, join(project.folder, ".evie"))
+  await run.evie.send({ type: "change_settings", project: project.id, trusted: true })
+
+  const refused = await run.evie.send({ type: "change_settings", project: project.id, model: "maker/careful" }).catch((cause: Error) => cause.message)
+
+  expect(refused).toBe(`${project.name}'s .evie folder is not one evie keeps files in (it is a link, or is inside evie's data folder), so its model cannot be saved there. Make .evie an ordinary folder of the project's own.`)
+  expect((await run.evie.send({ type: "read_settings" })).model).toEqual({ name: "maker/forced", environment: true })
+})
+
+test("the rules kept for a removed project's folder do not come back for a project made there again before the server restarts", async () => {
+  const home = await tempFolder("evie-home-")
+  const folder = await tempFolder("evie-project-")
+  const allow = { action: "shell", match: "deploy-now *", effect: "allow" }
+  await writeFile(join(home, "evie.json"), JSON.stringify({ plugins: ["ask", "permissions"], permissions: { projects: { [folder]: [allow] } } }))
+  const env = await loadSettings({ EVIE_HOME: home })
+  const files = await loadSettingsFiles({ env })
+  const editor = settingsEditor({ env, environment: { EVIE_HOME: home }, files, restart: () => {} })
+  const script: ScriptedReply[] = []
+  const ran: string[] = []
+  const shell: Plugin = {
+    name: "stand-in",
+    setup(host) {
+      host.tools.add({ name: "shell", description: "A stand-in for shell.", inputSchema: { type: "object" }, run: async (input) => (ran.push(String(input.command)), "done") })
+    },
+  }
+  const run = await startEvie([scriptedProvider(script).plugin, shell, ...files.plugins], { home, projectFolder: folder, projectSettings: files.projectSettings, trust: files.trust, settings: editor })
+  cleanups.push(run.stop)
+  const deploy = async (session: string) => {
+    script.push({ text: [], calls: [{ name: "shell", input: { command: "deploy-now --all" } }] }, { text: ["Done."] })
+    await say(run, "Deploy it", session)
+  }
+  await deploy(run.session)
+  expect(ran).toEqual(["deploy-now --all"])
+
+  await run.evie.send({ type: "remove_project", project: run.project!.id })
+  const again = await run.evie.send({ type: "open_session", folder })
+  await deploy(again.session)
+
+  // Asked about, with no client to answer, so refused.
+  expect(ran).toEqual(["deploy-now --all"])
+})
+
 test("a change of no known kind is refused, saying what a change is", async () => {
   const { run } = await start()
 
   const refused = await run.evie.send({ type: "change_settings", colour: "red" } as never).catch((cause: Error) => cause.message)
 
   expect(refused).toBe(
-    'A change is one of: { "key": ..., "value": ... }, { "addPlugin": ... }, { "removePlugin": ... }, { "instructions": ... } or { "project": ..., "trusted": ... }.',
+    'A change is one of: { "key": ..., "value": ... }, { "addPlugin": ... }, { "removePlugin": ... }, { "instructions": ... }, { "project": ..., "trusted": ... } or { "project": ..., "model": ... }.',
   )
 })
 

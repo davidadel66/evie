@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import type { DashboardEntry, SessionSummary } from "../src/core/types.ts"
+import type { DashboardEntry, SessionSummary, SettingsView } from "../src/core/types.ts"
+import { folderWords, modelRow, removeWords } from "../web/src/workspace-settings.ts"
 import { addressAsOpened, lookedAt, selectedIn } from "../web/src/address.ts"
 import { PROJECT_ICONS, searchIcons } from "../web/src/project-icons.ts"
 import { lookOf } from "../web/src/project-look.ts"
@@ -177,4 +178,54 @@ test("while the side chat is hidden, nothing in it is being looked at", () => {
     setChatShown(true)
     expect(lookedAt("#workspace=p1&tab=sessions&chat=s2")).toEqual({ session: "s2", subagent: false })
   })
+})
+
+test("the Settings tab is kept in the address and resolves to itself", () => {
+  expect(addressOfWorkspace({ workspace: "p1", tab: "settings" })).toBe("#workspace=p1&tab=settings")
+  expect(workspaceIn("#workspace=p1&tab=settings&chat=s1")).toEqual({ workspace: "p1", tab: "settings", chat: "s1" })
+  expect(resolveWorkspaceTab({ workspace: "p1", tab: "settings" }, [])).toEqual({ tab: "settings" })
+})
+
+// ---- The Settings tab's words for this workspace ------------------------------------------------
+
+const SETTINGS: SettingsView = {
+  keys: [],
+  keysPrivate: true,
+  plugins: [],
+  instructions: "",
+  projects: [
+    { id: "p1", name: "garden", folder: "/code/garden", trusted: false, pending: false },
+    { id: "p2", name: "recipes", folder: "/code/recipes", trusted: true, pending: false },
+    { id: "p3", name: "kitchen", folder: "/code/kitchen", trusted: true, pending: true, model: "maker/careful" },
+  ],
+  model: { name: "maker/everyday", environment: false },
+  restart: false,
+  started: 1,
+}
+
+test("the Model row shows evie's default and cannot pick until the workspace is trusted; a trusted one picks, and shows its own once set", () => {
+  expect(modelRow(SETTINGS, "p1")).toEqual({
+    pickable: false,
+    shown: "maker/everyday",
+    own: false,
+    about: "New sessions here start on evie's default. A workspace's own model is kept in its .evie/evie.json, which is used only while it is trusted.",
+  })
+  expect(modelRow(SETTINGS, "p2")).toEqual({ pickable: true, shown: "maker/everyday", own: false, about: "New sessions here start on evie's default. Pick another for this workspace alone." })
+  expect(modelRow(SETTINGS, "p3")).toEqual({ pickable: true, shown: "maker/careful", own: true, about: "New sessions here start on this model. Sessions already open keep theirs." })
+  expect(modelRow({ ...SETTINGS, model: { name: "maker/forced", environment: true } }, "p3").about).toBe(
+    "New sessions here start on this model. Sessions already open keep theirs. EVIE_MODEL is set where evie's server runs, and wins over a model set here.",
+  )
+})
+
+test("Remove says how many sessions go with the workspace, in words and on its button", () => {
+  expect(removeWords(2)).toEqual({ sessions: "Its 2 sessions, and the subagents they started, are deleted for good.", button: "Delete 2 sessions and remove" })
+  expect(removeWords(1)).toEqual({ sessions: "Its one session, and the subagents it started, are deleted for good.", button: "Delete 1 session and remove" })
+  expect(removeWords(0)).toEqual({ sessions: "It has no sessions.", button: "Remove" })
+})
+
+test("the Folder row says the branch and where the .evie folder is kept", () => {
+  const project = { id: "p1", name: "garden", folder: "/code/garden" }
+  expect(folderWords({ ...project, git: true, branch: "main", syncs: true })).toBe("On branch main · its .evie folder is backed up privately")
+  expect(folderWords({ ...project, git: false })).toBe("Not a git repository · its .evie folder is kept on this computer")
+  expect(folderWords({ ...project, git: true })).toBe("In git · its .evie folder is kept on this computer")
 })

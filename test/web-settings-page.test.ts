@@ -49,6 +49,7 @@ const VIEW: SettingsView = {
   ],
   instructions: "",
   projects: [{ id: "p1", name: "Garden planner", folder: "/code/garden-planner", trusted: true, pending: false }],
+  model: { name: "maker/everyday", environment: false },
   restart: false,
   started: 1,
 }

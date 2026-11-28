@@ -64,6 +64,7 @@ export function stepWords(call: CallSaid, how: { running?: boolean; folder?: str
     const named = files.length === 0 ? "a file" : files.length <= 2 ? listed(files) : `${files[0]} +${files.length - 1} more`
     return `${how.running ? "Showing" : "Showed"} ${named}`
   }
+  if (call.name === "screenshot") return `${how.running ? "Taking" : "Took"} a picture of ${pictured(call, how.folder) ?? "a page"}`
   const plain = PLAIN[call.name]
   if (plain !== undefined) return plain[tense]
   const rule = RULES[call.name]
@@ -92,6 +93,7 @@ export function stepTarget(call: CallSaid, folder?: string): string {
   const rule = RULES[call.name]
   if (call.name === "patch") return patchFiles(call).map((file) => fromFolder(file, folder)).join(", ") || stepWords(call, { running: true })
   if (call.name === "show") return shownFiles(call).map((file) => fromFolder(file, folder)).join(", ") || stepWords(call, { running: true })
+  if (call.name === "screenshot") return pictured(call, folder) ?? stepWords(call, { running: true })
   const what = rule === undefined ? undefined : targetOf(call, rule, folder)
   return what ?? stepWords(call, { running: true, ...(folder !== undefined && { folder }) })
 }
@@ -114,6 +116,7 @@ export function stepKind(name: string): StepKind {
       return "search"
     case "web_search":
     case "web_fetch":
+    case "screenshot":
       return "web"
     case "subagent":
     case "subagent_send":
@@ -212,6 +215,15 @@ function targetOf(call: CallSaid, rule: Rule, folder?: string): string | undefin
   if (typeof given !== "string" || given.trim() === "") return undefined
   const what = rule.path ? fromFolder(oneLine(given), folder) : oneLine(given)
   return what.length > LONG ? `${what.slice(0, LONG)}…` : what
+}
+
+// What a screenshot call took a picture of: the web address, or the HTML
+// file, from the project's folder.
+function pictured(call: CallSaid, folder?: string): string | undefined {
+  const { url, path } = call.fields ?? {}
+  const what =
+    typeof url === "string" && url.trim() !== "" ? oneLine(url) : typeof path === "string" && path.trim() !== "" ? fromFolder(oneLine(path), folder) : call.input.trim() === "" ? undefined : oneLine(call.input)
+  return what === undefined || what.length <= LONG ? what : `${what.slice(0, LONG)}…`
 }
 
 // The files a patch names, as the patch tool reads them, from the patch

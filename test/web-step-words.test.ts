@@ -20,6 +20,8 @@ test("a call says what it did to what, in plain words", () => {
   expect(stepWords({ name: "web_search", input: "naan recipes" })).toBe("Searched the web for naan recipes")
   expect(stepWords({ name: "web_fetch", input: "https://example.com/naan" })).toBe("Read https://example.com/naan")
   expect(stepWords({ name: "skill", input: "baking" })).toBe("Loaded the baking skill")
+  expect(stepWords({ name: "screenshot", input: "http://localhost:3901/" })).toBe("Took a picture of http://localhost:3901/")
+  expect(stepWords(whole("screenshot", { path: "mockup/index.html" }), { running: true })).toBe("Taking a picture of mockup/index.html")
   expect(stepWords({ name: "ask", input: "Which bed first?" })).toBe("Asked you a question")
   expect(stepWords({ name: "job_stop", input: "3" })).toBe("Stopped background work")
   expect(stepWords({ name: "subagent_send", input: "s2" })).toBe("Sent a subagent a message")
@@ -72,9 +74,9 @@ test("while a run is carried out, its own row says the command's program, as T3 
 })
 
 test("each call has the kind of thing it did, for its icon", () => {
-  const kinds = ["read", "skill", "edit", "write", "patch", "shell", "grep", "glob", "web_search", "web_fetch", "subagent", "subagent_send", "ask", "job_stop", "deploy"].map(stepKind)
+  const kinds = ["read", "skill", "edit", "write", "patch", "shell", "grep", "glob", "web_search", "web_fetch", "screenshot", "subagent", "subagent_send", "ask", "job_stop", "deploy"].map(stepKind)
 
-  expect(kinds).toEqual(["read", "read", "edit", "edit", "edit", "command", "search", "search", "web", "web", "agent", "agent", "question", "other", "other"])
+  expect(kinds).toEqual(["read", "read", "edit", "edit", "edit", "command", "search", "search", "web", "web", "web", "agent", "agent", "question", "other", "other"])
 })
 
 test("a call failed when its result says a command ended badly or could not start, the owner or a rule refused it, or the tool broke; one stopped with its turn did not", () => {

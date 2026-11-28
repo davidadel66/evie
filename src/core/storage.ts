@@ -15,7 +15,7 @@ import type { StorageEntry, StorageFile } from "./types.ts"
 
 // The largest file that is read, 1 MB, so that one reply is never more than
 // about 1.4 MB, an image's bytes in base64.
-const STORAGE_FILE_LIMIT = 1024 * 1024
+export const STORAGE_FILE_LIMIT = 1024 * 1024
 // The most entries one listing of a folder gives, by name, so that a folder
 // of thousands of files is not one huge reply.
 const STORAGE_LISTING_LIMIT = 500
