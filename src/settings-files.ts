@@ -129,6 +129,9 @@ export type SettingsFiles = {
   liveDashboards?: { idleMinutes?: number; mostRunning?: number }
 }
 
+// A project's own settings file, in its `.evie` folder.
+const ownSettingsFile = (folder: string) => join(folder, ".evie", "evie.json")
+
 // "private" backs a project's `.evie/` folder up to a private repository of
 // its own; "none" keeps it on this computer.
 export type Sync = "private" | "none"
@@ -234,11 +237,11 @@ export async function loadSettingsFiles(options: { env: Settings; adding?: strin
   // Read each time it is asked, so a change to it holds from the next sync.
   async function syncSetting(project: Project): Promise<Sync | undefined> {
     if (!trusted.has(project.folder)) return undefined
-    return (await readSettingsFile(join(project.folder, ".evie", "evie.json")))?.sync
+    return (await readSettingsFile(ownSettingsFile(project.folder)))?.sync
   }
   async function dashboardsSetting(project: Project): Promise<unknown> {
     if (!trusted.has(project.folder)) return undefined
-    return (await readSettingsFile(join(project.folder, ".evie", "evie.json")))?.dashboards
+    return (await readSettingsFile(ownSettingsFile(project.folder)))?.dashboards
   }
   // Asked each time it matters, since a project can be trusted while Evie runs.
   const context: Context = { env: options.env, home, globalFile, permissions: global.permissions ?? {}, trusted: (folder) => trusted.has(folder), syncSetting }
@@ -288,7 +291,7 @@ export async function loadSettingsFiles(options: { env: Settings; adding?: strin
     },
     async modelSetting(project) {
       if (!trusted.has(project.folder)) return undefined
-      return (await readSettingsFile(join(project.folder, ".evie", "evie.json")))?.model
+      return (await readSettingsFile(ownSettingsFile(project.folder)))?.model
     },
     async setModel(project, model) {
       if (!trusted.has(project.folder)) {
@@ -317,15 +320,19 @@ export async function loadSettingsFiles(options: { env: Settings; adding?: strin
           if (left.length > 0) settings[list] = left
           else delete settings[list]
         }
-        const projects = settings.permissions?.projects
-        if (projects !== undefined && Object.hasOwn(projects, folder)) {
-          delete projects[folder]
-          if (Object.keys(projects).length === 0) delete settings.permissions!.projects
-          if (Object.keys(settings.permissions!).length === 0) delete settings.permissions
+        const permissions = settings.permissions
+        if (permissions?.projects !== undefined && Object.hasOwn(permissions.projects, folder)) {
+          delete permissions.projects[folder]
+          if (Object.keys(permissions.projects).length === 0) delete permissions.projects
+          if (Object.keys(permissions).length === 0) delete settings.permissions
         }
       })
       trusted.delete(folder)
       untrusted.delete(folder)
+      // The permissions plugin sets each project up from the rules read when
+      // evie started, so a project made at this folder again before it starts
+      // again would have them back.
+      if (context.permissions.projects !== undefined) delete context.permissions.projects[folder]
     },
     ...(model !== undefined && { model }),
     ...(maxTokens !== undefined && { maxTokens }),
@@ -345,7 +352,7 @@ export async function loadSettingsFiles(options: { env: Settings; adding?: strin
     dashboardsSetting,
     ...(global.liveDashboards !== undefined && { liveDashboards: global.liveDashboards }),
     async projectSettings(project, asking) {
-      const projectFile = join(project.folder, ".evie", "evie.json")
+      const projectFile = ownSettingsFile(project.folder)
       const own = await readSettingsFile(projectFile)
       if (!own) return { plugins: [], disable: [], notices: [] }
 

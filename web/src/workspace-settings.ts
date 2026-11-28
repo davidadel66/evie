@@ -15,9 +15,9 @@ export function folderWords(project: ListedProject): string {
 // workspace is not trusted it cannot, since its own model is kept in its
 // settings file, which is used only then; the model shown, its own or
 // evie's default; and what the row says of it.
-export type ModelRow = { pickable: boolean; shown: string | undefined; own: boolean; about: string }
+export type ModelStanding = { pickable: boolean; shown: string | undefined; own: boolean; about: string }
 
-export function modelRow(view: SettingsView, project: string): ModelRow {
+export function modelRow(view: SettingsView, project: string): ModelStanding {
   const listed = view.projects.find((each) => each.id === project)
   const fromEnvironment = view.model.environment ? " EVIE_MODEL is set where evie's server runs, and wins over a model set here." : ""
   if (listed === undefined || !listed.trusted) {

@@ -4,8 +4,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { loadSettings, loadSettingsFiles } from "../src/index.ts"
 import { endOf, settingsEditor } from "../src/settings-editor.ts"
-import { startEvie } from "./support/harness.ts"
-import { scriptedProvider } from "./support/scripted-provider.ts"
+import type { Plugin } from "../src/index.ts"
+import { say, startEvie } from "./support/harness.ts"
+import { scriptedProvider, type ScriptedReply } from "./support/scripted-provider.ts"
 
 // The settings window's commands, as the server carries them out: what
 // they read from the data folder's files and what they write there. Each
@@ -409,6 +410,39 @@ test("a project's model is not written through a .evie folder that is a link, an
 
   expect(refused).toBe(`${project.name}'s .evie folder is not one evie keeps files in (it is a link, or is inside evie's data folder), so its model cannot be saved there. Make .evie an ordinary folder of the project's own.`)
   expect((await run.evie.send({ type: "read_settings" })).model).toEqual({ name: "maker/forced", environment: true })
+})
+
+test("the rules kept for a removed project's folder do not come back for a project made there again before the server restarts", async () => {
+  const home = await tempFolder("evie-home-")
+  const folder = await tempFolder("evie-project-")
+  const allow = { action: "shell", match: "deploy-now *", effect: "allow" }
+  await writeFile(join(home, "evie.json"), JSON.stringify({ plugins: ["ask", "permissions"], permissions: { projects: { [folder]: [allow] } } }))
+  const env = await loadSettings({ EVIE_HOME: home })
+  const files = await loadSettingsFiles({ env })
+  const editor = settingsEditor({ env, environment: { EVIE_HOME: home }, files, restart: () => {} })
+  const script: ScriptedReply[] = []
+  const ran: string[] = []
+  const shell: Plugin = {
+    name: "stand-in",
+    setup(host) {
+      host.tools.add({ name: "shell", description: "A stand-in for shell.", inputSchema: { type: "object" }, run: async (input) => (ran.push(String(input.command)), "done") })
+    },
+  }
+  const run = await startEvie([scriptedProvider(script).plugin, shell, ...files.plugins], { home, projectFolder: folder, projectSettings: files.projectSettings, trust: files.trust, settings: editor })
+  cleanups.push(run.stop)
+  const deploy = async (session: string) => {
+    script.push({ text: [], calls: [{ name: "shell", input: { command: "deploy-now --all" } }] }, { text: ["Done."] })
+    await say(run, "Deploy it", session)
+  }
+  await deploy(run.session)
+  expect(ran).toEqual(["deploy-now --all"])
+
+  await run.evie.send({ type: "remove_project", project: run.project!.id })
+  const again = await run.evie.send({ type: "open_session", folder })
+  await deploy(again.session)
+
+  // Asked about, with no client to answer, so refused.
+  expect(ran).toEqual(["deploy-now --all"])
 })
 
 test("a change of no known kind is refused, saying what a change is", async () => {

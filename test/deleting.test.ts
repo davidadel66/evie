@@ -251,6 +251,7 @@ test("a project is not removed while anything runs in one of its sessions, sayin
   expect(refused).toBe(`${run.project!.name} cannot be removed while one of its sessions, ${run.session}, is busy: a turn is running in it. Wait until it has finished, or stop it, then try again.`)
   expect((await run.evie.send({ type: "list_projects" })).map((each) => each.id)).toEqual([run.project!.id])
   expect(run.events.some((event) => event.type === "deleted")).toBe(false)
+  expect((await run.evie.send({ type: "list_sessions" })).map((each) => each.session)).toEqual([run.session])
+  expect((await run.evie.send({ type: "read_history", session: second })).events).toEqual([])
   await run.evie.send({ type: "cancel", session: run.session })
-  expect(second).toBeDefined()
 })

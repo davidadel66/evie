@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
-import type { ListedProject, ProjectUsage, SettingsView, UsagePeriod } from "../../src/core/types.ts"
+import type { ListedProject, ProjectUsage, UsagePeriod } from "../../src/core/types.ts"
 import { openFolder } from "./card.ts"
 import { ModelPicker, type ModelChoice } from "./Composer.tsx"
 import { Button } from "./components/ui/button.tsx"
@@ -9,10 +9,12 @@ import { CaretDown } from "./icons.tsx"
 import { modelName, type Model } from "./models.ts"
 import { cachedWords, costWords, openProjectUsage, tokenWords, type ProjectUsageView } from "./project-usage.ts"
 import { openProjectInstructions, type ProjectInstructionsView } from "./project-instructions.ts"
-import { onThisComputer, openServerSettings, type ServerSettings, type SettingsState } from "./server-settings.ts"
+import { openServerSettings, type ServerSettings, type SettingsState } from "./server-settings.ts"
+import { noticeForList } from "./session-list.ts"
 import type { SessionList, Sessions } from "./sessions.ts"
+import { here, OnlyThere, Refused, RestartBar, Row, useSending } from "./settings-parts.tsx"
 import { removeWorkspace } from "./workspace-actions.ts"
-import { folderWords, modelRow, removeWords } from "./workspace-settings.ts"
+import { folderWords, modelRow, removeWords, type ModelStanding } from "./workspace-settings.ts"
 import { Words } from "./Words.tsx"
 
 // The workspace's Settings tab: what is set for this workspace alone, in
@@ -37,15 +39,14 @@ export function WorkspaceSettings({ connection, project, sessions, list }: { con
   )
 }
 
-// Whether this page is on the computer evie runs on, where a project's
-// folder can be opened and its own settings changed.
-const here = onThisComputer(location.origin)
-const ONLY_HERE = "Can be changed only on the computer evie runs on."
 const NO_SETTINGS: SettingsState = { view: undefined, problem: undefined, restarting: false, draft: undefined }
 const noopSubscribe = () => () => {}
 
 // ---- This workspace ----------------------------------------------------------------------------
 
+// The workspace itself, in one box of rows, as the settings window draws
+// its settings, and under it the bar that restarts the server once a
+// change waits for that.
 function ThisWorkspaceSection({ connection, project }: { connection: Connection; project: ListedProject }) {
   const [settings, setSettings] = useState<ServerSettings>()
   useEffect(() => {
@@ -54,110 +55,90 @@ function ThisWorkspaceSection({ connection, project }: { connection: Connection;
     return () => opened.close()
   }, [connection])
   const state = useSyncExternalStore(settings?.subscribe ?? noopSubscribe, settings?.state ?? (() => NO_SETTINGS))
+  const listed = state.view?.projects.find((each) => each.id === project.id)
   return (
     <Section title="This workspace" about="Where it lives, whether its own settings file is used, and the model its new sessions start on.">
       <div className="flex flex-col rounded-md border border-line bg-surface [&>*+*]:border-t [&>*+*]:border-line">
         <FolderRow connection={connection} project={project} />
-        {settings && state.view ? (
+        {settings && state.view && listed ? (
           <>
-            <TrustedRow settings={settings} view={state.view} project={project} />
-            <ModelRow connection={connection} settings={settings} view={state.view} project={project} />
-            <RestartRow settings={settings} state={state} view={state.view} project={project} />
+            <TrustedRow settings={settings} project={project} trusted={listed.trusted} />
+            <ModelRow connection={connection} settings={settings} row={modelRow(state.view, project.id)} project={project} />
           </>
         ) : (
-          <p role="status" className="px-4 py-3 text-caption text-text-muted">
+          <p role="status" className="px-3 py-3 text-caption text-text-muted wide:px-4">
             {state.problem ?? "Reading this workspace's settings."}
           </p>
         )}
       </div>
+      {settings && <RestartBar settings={settings} className="rounded-md border border-line px-3 wide:px-4" />}
     </Section>
   )
 }
 
-// One row of the box: its title and what it says under it on the left, its
-// control on the right, or under them when the tab is narrow.
-function Row({ title, about, control, problem }: { title: string; about: ReactNode; control?: ReactNode; problem?: string | undefined }) {
+function FolderRow({ connection, project }: { connection: Connection; project: ListedProject }) {
+  const [refused, setRefused] = useState<string>()
   return (
-    <div className="flex flex-col gap-2 px-4 py-3">
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-        <div className="flex min-w-0 flex-[1_1_20rem] flex-col gap-0.5">
-          <h3 className="text-body font-medium text-text">{title}</h3>
-          <div className="text-caption text-text-muted">{about}</div>
-        </div>
-        {control}
-      </div>
-      {problem !== undefined && (
-        <p role="alert" className="text-caption break-words text-status-failed">
-          {problem}
-        </p>
-      )}
+    <div>
+      <Row
+        id="folder"
+        label="Folder"
+        title="Folder"
+        about={
+          <>
+            <FolderPath folder={project.folder} shown={project.fromHome ?? project.folder} />
+            <span>{folderWords(project)}</span>
+          </>
+        }
+        {...(here && {
+          control: (
+            <Button variant="quiet" onClick={() => void openFolder(connection, project.id).then(setRefused)}>
+              Open folder
+            </Button>
+          ),
+        })}
+      />
+      <Refused words={refused} />
     </div>
   )
 }
 
-function FolderRow({ connection, project }: { connection: Connection; project: ListedProject }) {
-  const [problem, setProblem] = useState<string>()
+function TrustedRow({ settings, project, trusted }: { settings: ServerSettings; project: ListedProject; trusted: boolean }) {
+  const { busy, send, refusedAt } = useSending((made) => settings.change(made))
   return (
-    <Row
-      title="Folder"
-      about={
-        <>
-          <FolderPath folder={project.folder} shown={project.fromHome ?? project.folder} />
-          <span>{folderWords(project)}</span>
-        </>
-      }
-      control={
-        here ? (
-          <Button variant="quiet" className="border border-line" onClick={() => void openFolder(connection, project.id).then(setProblem)}>
-            Open folder
-          </Button>
-        ) : undefined
-      }
-      problem={problem}
-    />
-  )
-}
-
-function TrustedRow({ settings, view, project }: { settings: ServerSettings; view: SettingsView; project: ListedProject }) {
-  const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState<string>()
-  const trusted = view.projects.find((each) => each.id === project.id)?.trusted === true
-  const trust = async (to: boolean) => {
-    setBusy(true)
-    setProblem(await settings.change({ project: project.id, trusted: to }))
-    setBusy(false)
-  }
-  return (
-    <Row
-      title="Trusted"
-      about={
-        trusted ? (
+    <div>
+      <Row
+        id="trusted"
+        label="Trusted"
+        title="Trusted"
+        about={
           <>
-            Its own settings file, <Code>.evie/evie.json</Code>, is used: the model below, and any plugins and permissions it lists.
+            {trusted ? (
+              <>
+                Its own settings file, <Code>.evie/evie.json</Code>, is used: the model below, and any plugins and permissions it lists.
+              </>
+            ) : (
+              <>
+                Its own settings file, <Code>.evie/evie.json</Code>, is not used. Trusted, it can load plugins, which run with your full permissions, and switch protections off.
+              </>
+            )}
+            <OnlyThere what="Whether it is trusted" />
           </>
-        ) : (
-          <>
-            Its own settings file, <Code>.evie/evie.json</Code>, is not used. Trusted, it can load plugins, which run with your full permissions, and switch protections off.
-          </>
-        )
-      }
-      control={
-        here ? (
-          trusted ? (
-            <Button variant="quiet" className="border border-line" disabled={busy} onClick={() => void trust(false)}>
+        }
+        {...(here && {
+          control: trusted ? (
+            <Button variant="quiet" disabled={busy} onClick={() => void send({ project: project.id, trusted: false })}>
               Stop trusting
             </Button>
           ) : (
-            <Button disabled={busy} onClick={() => void trust(true)}>
+            <Button disabled={busy} onClick={() => void send({ project: project.id, trusted: true })}>
               Trust
             </Button>
-          )
-        ) : (
-          <span className="text-caption text-text-muted">{ONLY_HERE}</span>
-        )
-      }
-      problem={problem}
-    />
+          ),
+        })}
+      />
+      <Refused words={refusedAt()} />
+    </div>
   )
 }
 
@@ -173,87 +154,65 @@ function useModels(connection: Connection, wanted: boolean): { models: Model[] |
     setModels(listed)
     return listed
   }
+  // Listed once: `list` is made again on each drawing, so it is left out of what this waits on.
   useEffect(() => {
     if (wanted && models === undefined) list().catch(() => {})
   }, [wanted])
   return { models, list }
 }
 
-function ModelRow({ connection, settings, view, project }: { connection: Connection; settings: ServerSettings; view: SettingsView; project: ListedProject }) {
-  const row = modelRow(view, project.id)
+function ModelRow({ connection, settings, row, project }: { connection: Connection; settings: ServerSettings; row: ModelStanding; project: ListedProject }) {
   const [picking, setPicking] = useState(false)
-  const [problem, setProblem] = useState<string>()
+  const { busy, send, refusedAt } = useSending((made) => settings.change(made))
   const { models, list } = useModels(connection, row.pickable && here)
-  const set = async (model: string | null) => {
-    const refused = await settings.change({ project: project.id, model })
-    setProblem(refused)
-    return refused
-  }
   const shown = row.shown === undefined ? "No model set" : modelName(models, row.shown)
-  const choice: ModelChoice = { current: row.shown, list, pick: (id) => set(id) }
+  // A model picked that the server refuses is said in the picker, which stays open.
+  const choice: ModelChoice = { current: row.shown, list, pick: (model) => settings.change({ project: project.id, model }) }
   return (
-    <Row
-      title="Model"
-      about={row.about}
-      control={
-        here && row.pickable ? (
-          <div className="relative flex flex-wrap items-center gap-2">
-            {row.own && (
-              <Button variant="quiet" onClick={() => void set(null)}>
-                Use evie's default
+    <div>
+      <Row
+        id="model"
+        label="Model"
+        title="Model"
+        about={
+          <>
+            {row.about}
+            {row.pickable && <OnlyThere what="Its model" />}
+          </>
+        }
+        control={
+          here && row.pickable ? (
+            <div className="relative flex flex-wrap items-center gap-2">
+              {row.own && (
+                <Button variant="quiet" disabled={busy} onClick={() => void send({ project: project.id, model: null })}>
+                  Use evie's default
+                </Button>
+              )}
+              <Button
+                aria-haspopup="dialog"
+                aria-expanded={picking}
+                data-picker-toggle=""
+                title={row.shown}
+                onClick={() => setPicking((open) => !open)}
+                className="min-w-settings-select justify-between font-normal"
+              >
+                <span className="truncate">{shown}</span>
+                <CaretDown className="size-icon-control text-text-muted" />
               </Button>
-            )}
-            <Button
-              aria-haspopup="dialog"
-              aria-expanded={picking}
-              data-picker-toggle=""
-              title={row.shown}
-              onClick={() => setPicking((open) => !open)}
-              className="min-w-[14rem] justify-between font-normal"
-            >
-              <span className="truncate">{shown}</span>
-              <CaretDown className="size-icon-caret shrink-0 opacity-70" />
-            </Button>
-            {picking && (
-              <div className="absolute top-full right-0 w-[min(40rem,calc(100vw-2rem))]">
-                <ModelPicker below model={choice} close={() => setPicking(false)} />
-              </div>
-            )}
-          </div>
-        ) : (
-          <span title={row.shown} className="text-body text-text-muted">
-            {shown}
-          </span>
-        )
-      }
-      problem={problem}
-    />
-  )
-}
-
-// What the box says once a change in it waits for the server to start
-// again, with the button that starts it again; and while it does, so.
-function RestartRow({ settings, state, view, project }: { settings: ServerSettings; state: SettingsState; view: SettingsView; project: ListedProject }) {
-  const [problem, setProblem] = useState<string>()
-  const pending = view.projects.find((each) => each.id === project.id)?.pending === true
-  if (!pending && !state.restarting) return null
-  return (
-    <div className="flex flex-col gap-2 rounded-b-md bg-surface-raised px-4 py-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p role="status" className="text-caption text-text">
-          {state.restarting ? "Restarting evie's server. This page connects again by itself." : "A change here applies once evie's server starts again."}
-        </p>
-        {!state.restarting && (
-          <Button variant="primary" onClick={() => void settings.restart().then(setProblem)}>
-            Restart to apply
-          </Button>
-        )}
-      </div>
-      {problem !== undefined && (
-        <p role="alert" className="text-caption break-words text-status-failed">
-          {problem}
-        </p>
-      )}
+              {picking && (
+                <div className="absolute top-full right-0 w-[min(40rem,calc(100vw-2rem))]">
+                  <ModelPicker below model={choice} close={() => setPicking(false)} />
+                </div>
+              )}
+            </div>
+          ) : (
+            <span title={row.shown} className="text-body text-text-muted">
+              {shown}
+            </span>
+          )
+        }
+      />
+      <Refused words={refusedAt()} />
     </div>
   )
 }
@@ -262,26 +221,28 @@ function RestartRow({ settings, state, view, project }: { settings: ServerSettin
 
 // Removing the workspace from evie, its sessions deleted for good, asked
 // once more in place, saying how many go, before anything is deleted. Once
-// removed, the page goes back to the session view.
+// removed, the page goes back to the session view, whose list says what
+// could not be removed, if anything.
 function RemoveSection({ connection, project, sessions, list }: { connection: Connection; project: ListedProject; sessions: Sessions; list: SessionList }) {
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState<string>()
+  const [refused, setRefused] = useState<string>()
   const words = removeWords(list.sessions.filter((each) => each.project === project.id).length)
   const remove = async () => {
     setBusy(true)
     const removed = await removeWorkspace(connection, sessions, project.id)
     if ("problem" in removed) {
-      setProblem(removed.problem)
+      setRefused(removed.problem)
       setBusy(false)
       return
     }
+    if (removed.leftOver.length > 0) noticeForList(`${project.name} was removed, but not all that evie kept for it could be removed. ${removed.leftOver.join(" ")}`)
     location.hash = "#"
   }
   return (
     <Section
       title="Remove from evie"
-      about={`Forgets ${project.name} in evie, and its folder leaves the trusted list with its saved permissions. ${words.sessions} The folder, and everything in it, stays as it is.`}
+      about={`Forgets ${project.name} in evie, and its folder leaves the trusted list with its saved permissions. ${list.listed ? words.sessions : ""} The folder, and everything in it, stays as it is.`}
     >
       {confirming ? (
         <div role="group" aria-labelledby="remove-workspace-title" className="flex flex-col gap-3 rounded-md border border-line bg-surface-raised p-4">
@@ -299,15 +260,17 @@ function RemoveSection({ connection, project, sessions, list }: { connection: Co
               {words.button}
             </Button>
           </div>
-          {problem !== undefined && (
-            <p role="alert" className="text-caption break-words text-status-failed">
-              {problem}
-            </p>
-          )}
+          <Refused words={refused} />
         </div>
       ) : (
         <div>
-          <Button variant="quiet" className="border border-status-failed/55 text-status-failed hover:text-status-failed" onClick={() => setConfirming(true)}>
+          <Button
+            variant="quiet"
+            disabled={!list.listed}
+            title={list.listed ? undefined : "Waiting for its sessions to be listed"}
+            className="border border-status-failed/55 text-status-failed hover:text-status-failed"
+            onClick={() => setConfirming(true)}
+          >
             Remove from evie…
           </Button>
         </div>

@@ -61,8 +61,9 @@ export type Projects = {
   move(session: string, project: string | null): void
   // Takes a session away, which is being deleted.
   remove(session: string): void
-  // The sessions in a project that no session in it started: those the
-  // owner lists, each with its subagents under it, oldest first.
+  // The sessions in a project that no session in it started, oldest first:
+  // the ones a session list shows, and any with nothing said in them yet,
+  // without their subagents, which go with them.
   sessionsIn(project: string): string[]
   // Takes a project away, which is being removed, once its sessions have gone.
   removeProject(project: string): void
