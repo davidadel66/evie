@@ -73,6 +73,20 @@ export type EvieOptions = {
 // be looked up before answering without it.
 const LOOK_UP_WITHIN = 2000
 
+// A name a slash can reach, as the terminal reads one: a letter, then
+// letters, digits, dashes and underscores.
+const NAME = "[A-Za-z][\\w-]*"
+
+// What a plugin's function gives back, or nothing when it fails, whether
+// it throws or its promise does.
+async function answer<T>(asked: () => T | Promise<T>): Promise<T | undefined> {
+  try {
+    return await asked()
+  } catch {
+    return undefined
+  }
+}
+
 // How many events a page of a session's history holds, unless it asks for
 // another number, and the most it can ask for.
 const PAGE = 50
@@ -696,13 +710,71 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
   // Here and in the commands that follow, a field read as text is checked to
   // be text, since a client that is not type-checked can send anything, and
   // what is stored is read back as text.
-  function sendMessage(input: Commands["send_message"]["input"]): void {
+  //
+  // A skill the message names with a slash, as "then follow /release"
+  // names the skill release, goes into the conversation just ahead of it.
+  function sendMessage(input: Commands["send_message"]["input"]): void | Promise<void> {
     if (typeof input.text !== "string") throw new Error("`text` is the message, and must be text.")
     if (Buffer.byteLength(input.text) > MESSAGE_LIMIT) throw new Error(MESSAGE_TOO_LONG)
-    const { loop } = open(input.session)
+    open(input.session)
     const attached = attachments.check(input.session, input.attachments)
-    inbox.add(input.session, { text: input.text, ...(attached !== undefined && { attachments: attached }) })
-    loop.wake()
+    // The session is looked up again here, since while a skill was read it
+    // may have been moved, which gives it a new loop, or closed.
+    const add = (notes: readonly string[]) => {
+      const { loop } = open(input.session)
+      for (const note of notes) loop.tell(note)
+      inbox.add(input.session, { text: input.text, ...(attached !== undefined && { attachments: attached }) })
+      loop.wake()
+    }
+    const names = mentionsIn(input.text)
+    if (names.length === 0) return afterEarlier(input.session, () => add([]))
+    return afterEarlier(input.session, async () => add(await notesFor(input.session, names)))
+  }
+
+  // What each session's latest message or note on its way settles with.
+  const onTheirWay = new Map<string, Promise<unknown>>()
+
+  // Runs `work` once what was sent to the session before it has been added,
+  // so that a message naming a skill, which takes a moment to read, is not
+  // overtaken by the next one: at once, when nothing is on its way and the
+  // work does not wait on anything itself.
+  function afterEarlier(session: string, work: () => void | Promise<void>): void | Promise<void> {
+    const before = onTheirWay.get(session)
+    const done = before === undefined ? work() : before.then(work)
+    if (!(done instanceof Promise)) return
+    const settled = done.catch(() => undefined)
+    onTheirWay.set(session, settled)
+    void settled.then(() => onTheirWay.get(session) === settled && onTheirWay.delete(session))
+    return done
+  }
+
+  // The names a message gives with a slash at the start of a word, each
+  // once: release in "then follow /release.", but not a path, such as
+  // /tmp/notes.
+  function mentionsIn(text: string): string[] {
+    const mention = new RegExp(`(?<=^|\\s)/(${NAME})(?=$|[\\s.,;:!?)'"])`, "g")
+    return [...new Set(Array.from(text.matchAll(mention), (found) => found[1]!))]
+  }
+
+  // The notes the commands give for the names a message mentions that they
+  // list, such as a skill's instructions for its name. A command's own name
+  // gives none: a slash in the middle of a message runs no command. A name
+  // whose command fails to answer is left as words in the message, which
+  // the model can still act on.
+  async function notesFor(session: string, names: readonly string[]): Promise<string[]> {
+    const commands = open(session).host.commands.list()
+    const unused = new Set(names.filter((name) => !commands.some((command) => command.name === name)))
+    const notes: string[] = []
+    for (const command of commands) {
+      if (command.mentioned === undefined || unused.size === 0) continue
+      const listed = await answer(() => command.names?.())
+      for (const { name } of listed ?? []) {
+        if (!unused.delete(name)) continue
+        const note = await answer(() => command.mentioned!(name))
+        if (note !== undefined) notes.push(note)
+      }
+    }
+    return notes
   }
 
   // The switch is written to the log, and the next request reads it from there.
@@ -1024,9 +1096,12 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
       get busy() {
         return loop.busy()
       },
-      tell: (note) => loop.tell(note),
+      // After what is on its way to the session, so that a note is not put
+      // ahead of a message sent before the command was run. One left with
+      // nowhere to go, as when the session closed meanwhile, is dropped.
+      tell: (note) => void afterEarlier(input.session, () => open(input.session).loop.tell(note))?.catch(() => undefined),
       invokedAs: input.name,
-      send: (text) => sendMessage({ session: input.session, text }),
+      send: async (text) => sendMessage({ session: input.session, text }),
       jobs: {
         list: () => jobs.list(input.session),
         stop: (id) => jobs.stop(input.session, id, "owner"),
@@ -1058,14 +1133,12 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
     return Promise.race([Promise.resolve(provider.contextLimit?.(model)).catch(() => undefined), given])
   }
 
-  // A name a slash can reach, as the terminal reads one: a letter, then
-  // letters, digits, dashes and underscores.
-  const SLASH_NAME = /^[A-Za-z][\w-]*$/
+  const SLASH_NAME = new RegExp(`^${NAME}$`)
   async function listCommands(input: Commands["list_commands"]["input"]): Promise<Commands["list_commands"]["output"]> {
     const { host } = open(input.session)
     const commands = host.commands.list()
     const own = new Set(commands.map((command) => command.name))
-    const listed: Commands["list_commands"]["output"] = commands.map(({ name, description }) => ({ name, description }))
+    const listed: Commands["list_commands"]["output"] = commands.map(({ name, description, choices }) => ({ name, description, ...(choices !== undefined && { choices: [...choices] }) }))
     for (const command of commands) {
       // A command whose names cannot be listed, as when a folder cannot be
       // read, is listed without them, so the others are still offered.

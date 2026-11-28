@@ -112,6 +112,72 @@ test("a slash and a skill's name puts the skill in the conversation and sends wh
   expect(messages[1]).toEqual({ role: "user", text: "fix the changelog first" })
 })
 
+test("a skill named with a slash in the middle of a message is put in the conversation ahead of it, and the message goes as it was typed", async () => {
+  const { run, model, mine } = await start([{ text: ["Changelog fixed."] }])
+  await writeSkill(mine, "release", RELEASE)
+
+  await say(run, "fix the changelog, then follow /release.")
+
+  expect(stored(run.events).map((event) => event.type)).toEqual(["note", "turn_start", "user_message", "assistant_message", "turn_end"])
+  const messages = model.requests[0]!.messages
+  expect(messages[0]?.text).toStartWith('[Note from Evie: The owner asked for a skill, for what they say next. The skill "release", from ')
+  expect(messages[0]?.text).toContain("1. Update the changelog.")
+  expect(messages[1]).toEqual({ role: "user", text: "fix the changelog, then follow /release." })
+})
+
+test("a path, a command's own name and a name no skill has, in a message, put nothing in the conversation", async () => {
+  const { run, mine } = await start([{ text: ["Noted."] }])
+  await writeSkill(mine, "release", RELEASE)
+  // A command another plugin registered, with the name a skill also has.
+  await writeSkill(mine, "compact", "---\ndescription: How to write tersely.\n---\nBe brief.\n")
+
+  await say(run, "read /tmp/release and run /compact, or /nothing")
+
+  expect(stored(run.events).map((event) => event.type)).toEqual(["turn_start", "user_message", "assistant_message", "turn_end"])
+})
+
+test("messages sent one after another arrive in that order, though the first names a skill, which takes a moment to read", async () => {
+  const { run, mine } = await start([{ text: ["Done."] }])
+  await writeSkill(mine, "release", RELEASE)
+
+  await Promise.all([
+    run.evie.send({ type: "send_message", session: run.session, text: "follow /release" }),
+    run.evie.send({ type: "send_message", session: run.session, text: "and be quick" }),
+  ])
+  await turns(run, 1)
+
+  const said = stored(run.events).flatMap((event) => (event.type === "user_message" ? [event.body.text] : []))
+  expect(said).toEqual(["follow /release", "and be quick"])
+})
+
+test("a skill started with a slash just after a message that names another goes ahead of its own message, not the earlier one", async () => {
+  const { run, mine, slash } = await start([{ text: ["Deploying."] }, { text: ["Releasing."] }])
+  await writeSkill(mine, "release", RELEASE)
+  await writeSkill(mine, "deploy", "---\ndescription: How to deploy.\n---\nRun the deploy script.\n")
+
+  const sent = run.evie.send({ type: "send_message", session: run.session, text: "follow /deploy" })
+  await slash("release", "ship it")
+  await sent
+  const said = (text: string) => stored(run.events).some((event) => event.type === "user_message" && event.body.text === text)
+  while (!said("ship it")) await new Promise<void>((resolve) => { const stop = run.evie.subscribe(() => { stop(); resolve() }) })
+
+  const order = stored(run.events).flatMap((event) =>
+    event.type === "user_message" ? [event.body.text] : event.type === "note" ? [/The skill "(\w+)"/.exec(String(event.body.text))![1]!] : [],
+  )
+  expect(order).toEqual(["deploy", "follow /deploy", "release", "ship it"])
+})
+
+test("a message naming a skill is not added to a session deleted while the skill was read", async () => {
+  const { run, mine } = await start([])
+  await writeSkill(mine, "release", RELEASE)
+
+  const sent = run.evie.send({ type: "send_message", session: run.session, text: "follow /release" })
+  await run.evie.send({ type: "delete_session", session: run.session })
+
+  await expect(sent).rejects.toThrow("is not open")
+  expect(stored(run.events).filter((event) => event.type === "note" || event.type === "user_message")).toEqual([])
+})
+
 test("a skill started with nothing typed after its name is still started", async () => {
   const { run, model, mine, slash } = await start([{ text: ["Starting the release."] }])
   await writeSkill(mine, "release", RELEASE)
