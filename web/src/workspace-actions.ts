@@ -34,6 +34,21 @@ export async function pickIcon(connection: Connection, sessions: Sessions, proje
   return refused
 }
 
+// Removes a project from evie with `remove_project`, its sessions deleted
+// for good, then lists the projects again, so that it has left the strip,
+// and gives back what was removed once the list no longer has it, or why not.
+export async function removeWorkspace(connection: Connection, sessions: Sessions, project: string): Promise<Commands["remove_project"]["output"] | { problem: string }> {
+  const evie = clientOf(connection)
+  if (evie === undefined) return { problem: NOT_CONNECTED }
+  try {
+    const removed = await evie.send({ type: "remove_project", project })
+    await sessions.refreshProjects()
+    return removed
+  } catch (cause) {
+    return { problem: wordsOf(cause) }
+  }
+}
+
 // Makes a project with `new_project`, then lists the projects again, so
 // that the new one is in the strip, and gives back what was made once the
 // list has it, or why not.

@@ -186,7 +186,7 @@ function WorkspaceContent({
         ) : resolved.tab === "storage" ? (
           <StorageView connection={connection} project={project} place={place} now={now} />
         ) : resolved.tab === "settings" ? (
-          <WorkspaceSettings connection={connection} project={project} />
+          <WorkspaceSettings connection={connection} project={project} sessions={sessions} list={list} />
         ) : (
           <SessionsTab list={list} place={place} now={now} />
         )}
@@ -231,7 +231,7 @@ function Header({
           </button>
         </IconPicker>
       </h1>
-      <nav aria-label="Workspace" className="-mb-(--line-width) flex min-w-0 flex-1 items-stretch gap-6">
+      <nav aria-label="Workspace" className="-mb-(--line-width) flex min-w-0 flex-1 items-stretch gap-6 overflow-x-auto">
         <div className="flex min-w-0 flex-1 items-stretch gap-6 overflow-x-auto">
           {dashboards.map((entry) => (
             <Tab
