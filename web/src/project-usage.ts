@@ -56,6 +56,7 @@ export function openProjectUsage(connection: Connection, project: string): Proje
     refresh() {
       const evie = clientOf()
       if (evie !== undefined) load(evie)
+      else set({ ...state, problem: "Not connected to evie's server just now, so the usage could not be read again. Wait until it is connected." })
     },
     close() {
       closed = true
@@ -66,8 +67,9 @@ export function openProjectUsage(connection: Connection, project: string): Proje
 
 // A count of tokens in short words: 950, 12.3k, 2.1M.
 export function tokenWords(count: number): string {
-  if (count < 1000) return String(Math.round(count))
-  if (count < 1_000_000) return `${trim(count / 1000)}k`
+  // Decided on the count as it is shown, so that 999.7 is 1k and not 1000.
+  if (count < 999.5) return String(Math.round(count))
+  if (count < 999_500) return `${trim(count / 1000)}k`
   return `${trim(count / 1_000_000)}M`
 }
 // Three figures at most, with no needless ".0".
@@ -77,6 +79,8 @@ const trim = (value: number) => (value >= 100 ? String(Math.round(value)) : valu
 // the zeros when it is less, so that a small cost is not shown as $0.00.
 export function costWords(dollars: number): string {
   if (dollars === 0) return "$0.00"
+  // Less than shows with six figures after the point.
+  if (dollars < 0.0000005) return "<$0.000001"
   if (dollars < 0.01) return `$${dollars.toFixed(6).replace(/(\.\d*?[1-9]\d?)\d*$/, "$1").replace(/0+$/, "")}`
   return `$${dollars.toFixed(2)}`
 }

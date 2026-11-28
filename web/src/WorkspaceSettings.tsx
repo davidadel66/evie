@@ -62,7 +62,7 @@ function Usage({ view }: { view: ProjectUsageView }) {
   const about = (
     <p>
       What this workspace's sessions, and the subagents they started, have used, added up from their replies. The cost is what the provider charged; replies made before evie
-      began recording it show their tokens only.
+      began recording it show their tokens only. Replies stopped part way, and the requests that compact a conversation or name a session, are not counted.
     </p>
   )
   if (read === undefined) {
@@ -100,6 +100,12 @@ function Usage({ view }: { view: ProjectUsageView }) {
       {read.all.unpriced > 0 && (
         <p className="text-caption text-text-muted">
           {read.all.unpriced} {read.all.unpriced === 1 ? "reply" : "replies"} made before the cost was recorded {read.all.unpriced === 1 ? "has" : "have"} no cost, so the costs are short by them.
+        </p>
+      )}
+      {/* A refresh that failed says so, while the numbers read before stay. */}
+      {problem !== undefined && (
+        <p role="alert" className="text-caption text-text">
+          <Words text={problem} />
         </p>
       )}
       <div className="flex justify-end">
