@@ -131,6 +131,16 @@ export function createAttachments(options: {
   }
 }
 
+// A picture a tool made, as its result records it: the file at `path`,
+// which is its full path as it really is, with its name, its kind, read
+// from its bytes, and its size; or nothing when no PNG, JPEG, GIF or WebP
+// picture is kept there.
+export function pictureAt(path: string): Attachment | undefined {
+  if (typeof path !== "string" || !isAbsolute(path) || !isKept(path)) return undefined
+  const picture = pictureIn(keptBytes(path))
+  return picture === undefined ? undefined : { path, name: basename(path), type: picture.type, size: lstatSync(path).size }
+}
+
 // Whether a file is one evie kept, as it kept it: there, at its path as it
 // really is, with no link on the way, and of the size it was kept at.
 function isKept(path: string, size?: number): boolean {

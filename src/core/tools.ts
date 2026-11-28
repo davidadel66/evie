@@ -1,7 +1,8 @@
 import { lstat, mkdir, readdir, rmdir, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { pictureAt } from "./attachments.ts"
 import { jobOfFile } from "./jobs.ts"
-import type { CheckedToolCall, Json, Tool, ToolCall, ToolContext, ToolOutput } from "./types.ts"
+import type { Attachment, CheckedToolCall, Json, Tool, ToolCall, ToolContext, ToolOutput } from "./types.ts"
 
 // What every tool call goes through, whichever tool it is for: find the
 // tool, check and repair the input, ask the plugins, run it, let the plugins
@@ -31,7 +32,7 @@ export type ToolRunOptions = {
   outputFolder: string
 }
 
-export async function runToolCall(call: ToolCall, options: ToolRunOptions): Promise<{ text: string; details?: Json }> {
+export async function runToolCall(call: ToolCall, options: ToolRunOptions): Promise<{ text: string; details?: Json; images?: Attachment[] }> {
   const tool = options.tools.find((candidate) => candidate.name === call.name)
   if (!tool) {
     const names = options.tools.map((candidate) => candidate.name).join(", ") || "none"
@@ -58,9 +59,15 @@ export async function runToolCall(call: ToolCall, options: ToolRunOptions): Prom
   } catch (cause) {
     throw new Error(`The tool "${tool.name}" broke: ${cause instanceof Error ? cause.message : String(cause)}`)
   }
-  const { text, details } = typeof output === "string" ? { text: output } : output
+  const { text, details, images } = typeof output === "string" ? { text: output } : output
+  // A picture the tool says it made that is not there is a bug in the tool.
+  const pictures = (images ?? []).map((path) => {
+    const picture = pictureAt(path)
+    if (picture === undefined) throw new Error(`The tool "${tool.name}" gave ${JSON.stringify(path)} as a picture it made, but no PNG, JPEG, GIF or WebP picture is kept there.`)
+    return picture
+  })
   const capped = await capOutput(await options.after(checked, text), join(options.outputFolder, `${safeName(call.id)}.txt`), tool.longOutput === "end" ? "end" : "start")
-  return { text: capped, ...(details !== undefined && { details }) }
+  return { text: capped, ...(details !== undefined && { details }), ...(pictures.length > 0 && { images: pictures }) }
 }
 
 // ---- The input ------------------------------------------------------------------

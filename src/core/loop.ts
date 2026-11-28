@@ -196,8 +196,8 @@ export function createLoop(options: LoopOptions): Loop {
   const refusedImages = new Set<string>()
   const takesImages = new Map<string, boolean>()
 
-  // The images attached in a conversation that its model is shown, by their
-  // path: none, unless its provider says the model takes images, which is
+  // The images in a conversation that its model is shown, by their path,
+  // whether the owner attached them or a tool made them: none, unless its provider says the model takes images, which is
   // asked only when there is an image to show; then the newest four it can
   // be shown, at most 16 MB of base64 together. When the provider cannot
   // tell, the last answer it gave for the model holds; with none, it is not
@@ -206,7 +206,9 @@ export function createLoop(options: LoopOptions): Loop {
   // their paths.
   async function imagesIn(events: readonly StoredEvent[], modelName: string, signal: AbortSignal): Promise<ShownImages> {
     const images = new Map<string, string>()
-    const attached = conversationOf(events).kept.flatMap((event) => (event.type === "user_message" ? (event.body.attachments ?? []) : []))
+    const attached = conversationOf(events).kept.flatMap((event) =>
+      event.type === "user_message" ? (event.body.attachments ?? []) : event.type === "tool_result" ? (event.body.images ?? []) : [],
+    )
     const pictures = attached.filter((each) => each.type.startsWith("image/"))
     if (pictures.length === 0 || !options.image || !provider.takesImages) return { images }
     const answer = await untilAborted(provider.takesImages(modelName), signal)
@@ -592,7 +594,15 @@ export function createLoop(options: LoopOptions): Loop {
             settleRest(index + 1, "Not run, because an earlier tool call in this step broke.")
             break
           }
-          emit(log.append(session, "tool_result", { callId: call.id, name: call.name, text: result.text, ...(result.details !== undefined && { details: result.details }) }))
+          emit(
+            log.append(session, "tool_result", {
+              callId: call.id,
+              name: call.name,
+              text: result.text,
+              ...(result.details !== undefined && { details: result.details }),
+              ...(result.images !== undefined && { images: result.images }),
+            }),
+          )
         }
         if (reason === "error") break
         if (signal.aborted) {
