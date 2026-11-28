@@ -188,6 +188,14 @@ export function actsOf(call: CheckedToolCall, folder: string | null): Act[] {
     const given = Array.isArray(call.input.paths) ? call.input.paths.map(text).filter((each) => each !== "") : []
     return once((given.length > 0 ? given : ["."]).flatMap((each) => path("read", each)).map((act) => (act.action === "read" ? { ...act, shown: true } : act)))
   }
+  // A picture of a web page is using the web. One of an HTML file serves
+  // the page with the files in its folder and the folders inside it, so it
+  // is held to the rules for reading that folder.
+  if (call.name === "screenshot") {
+    const page = text(call.input.path)
+    if (page === "") return [{ action: "web", target: text(call.input.url), kind: "other" }]
+    return path("read", dirname(fullPath(page, folder)), true)
+  }
   if (call.name === "patch") {
     const files = patchFiles(text(call.input.patchText))
     // A patch in which no file can be found is not let through as harmless.
@@ -369,6 +377,11 @@ export function questionFor(call: CheckedToolCall, asking: readonly Act[], folde
     return files.length === 1
       ? `Let evie show you ${files[0]}${outside}? A copy is kept in Storage.`
       : `Let evie show you these files${outside && " from outside the project"}? A copy of each is kept in Storage.\n\n  ${files.join("\n  ")}`
+  }
+  if (call.name === "screenshot") {
+    const page = fullPath(String(call.input.path ?? ""), folder)
+    const outside = isInside(folder, page) ? "" : ", which is outside the project"
+    return `Let evie open ${shown(page, folder)} in a browser${outside}? The page can load the files in ${shown(dirname(page), folder)} and the folders inside it, except hidden ones.`
   }
   if (asking[0]?.kind === "path") {
     const doing = READ_TOOLS.includes(call.name) ? "read" : "change"
