@@ -140,7 +140,8 @@ export function browser(options: BrowserOptions = {}): Plugin & { close(): Promi
     name: "screenshot",
     description:
       "Take a picture of a web page or an HTML file in a headless browser, to see how it looks, with the errors its console reported. " +
-      "Use it to check how a page you built or changed looks, at a desktop width and at a phone's, such as 390 × 844. " +
+      "Before you say a change to how a page looks is done, take a picture of the page at a desktop width and at a phone's, such as 390 × 844, and show the owner one of them. " +
+      "If the page cannot be opened, say so rather than calling the change done. " +
       "Give `url` for a web address, such as a dev server on this computer, or `path` for an HTML file, which is opened with the files in its folder. " +
       "The browser keeps its cookies for the session, so a sign-in link opened once keeps it signed in. " +
       "The picture is kept in Storage: to let the owner see it, show it.",
