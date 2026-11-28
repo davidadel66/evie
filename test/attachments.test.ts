@@ -243,6 +243,9 @@ test("a model that does not take images is given an image's path instead, and so
 // What an image is said to be when its path is given instead.
 const notShown = (photo: Attachment) =>
   `[Attached: ${JSON.stringify(photo.name)} (${photo.type}, ${photo.size} bytes), kept at ${JSON.stringify(photo.path)}. It cannot be shown to you as an image here, so only its path is given.]`
+// What an image is said to be when there was no room for it in the request.
+const leftOut = (photo: Attachment) =>
+  `[Attached: ${JSON.stringify(photo.name)} (${photo.type}, ${photo.size} bytes), kept at ${JSON.stringify(photo.path)}. It is not among the images shown to you now, so only its path is given.]`
 // The images a request carried, by their bytes in base64.
 const imagesIn = (request: Request | undefined) => (request?.messages ?? []).flatMap((message) => (message.role === "user" ? (message.images ?? []).map((image) => image.data) : []))
 const base64 = (made: Uint8Array) => Buffer.from(made).toString("base64")
@@ -267,7 +270,7 @@ test("only the newest four images go as images, at most 16 MB of base64 together
   await say(run, "", run.session, photos.slice(2).map((photo) => photo.path))
 
   expect(imagesIn(run.model.requests[1])).toEqual([2, 3, 4, 5].map((at) => base64(png(at, at))))
-  expect(run.model.requests[1]?.messages[0]?.text.split("\n")[0]).toBe(notShown(photos[0]!))
+  expect(run.model.requests[1]?.messages[0]?.text.split("\n")[0]).toBe(leftOut(photos[0]!))
 
   // Four large ones would come to more than 16 MB, so the oldest of them goes by its path.
   const large = await start([{ text: ["Big."] }], () => true)
@@ -280,7 +283,7 @@ test("only the newest four images go as images, at most 16 MB of base64 together
   await say(large, "", large.session, big.map((photo) => photo.path))
   expect(imagesIn(large.model.requests[0])).toHaveLength(3)
   expect(large.model.requests[0]?.messages[0]?.text.split("\n")[0]).toBe(
-    `[Attached: "big-1.png" (image/png, 3.7 MB), kept at ${JSON.stringify(big[0]!.path)}. It cannot be shown to you as an image here, so only its path is given.]`,
+    `[Attached: "big-1.png" (image/png, 3.7 MB), kept at ${JSON.stringify(big[0]!.path)}. It is not among the images shown to you now, so only its path is given.]`,
   )
 })
 

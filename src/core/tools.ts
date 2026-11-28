@@ -63,7 +63,7 @@ export async function runToolCall(call: ToolCall, options: ToolRunOptions): Prom
   // A picture the tool says it made that is not there is a bug in the tool.
   const pictures = (images ?? []).map((path) => {
     const picture = pictureAt(path)
-    if (picture === undefined) throw new Error(`The tool "${tool.name}" gave ${JSON.stringify(path)} as a picture it made, but no PNG, JPEG, GIF or WebP picture is kept there.`)
+    if (picture === undefined) throw new Error(`The tool "${tool.name}" gave ${JSON.stringify(path)} as a picture it made, but no PNG, JPEG, GIF or WebP picture is kept there. A picture is given by its full path as it really is, with no link on the way.`)
     return picture
   })
   const capped = await capOutput(await options.after(checked, text), join(options.outputFolder, `${safeName(call.id)}.txt`), tool.longOutput === "end" ? "end" : "start")

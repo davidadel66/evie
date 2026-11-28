@@ -186,6 +186,9 @@ const BUILT_IN: Record<string, (options: Record<string, unknown>, context: Conte
   // Not loaded by default, since it needs a program the owner installs.
   youtube: (_options, context) => youtube({ dataFolder: context.home }),
 }
+// `browser` needs a browser on the computer too, but it is loaded by
+// default: Chrome is on most computers, and without one its tool says how
+// to get one.
 // `undo` comes after `permissions`, so a call that is refused is not recorded.
 const DEFAULT: Entry[] = ["files", "shell", "jobs", "permissions", "undo", "models", "ask", "subagents", "skills", "instructions", "web", "sync", "naming", "show", "browser", "github", "openrouter"]
 

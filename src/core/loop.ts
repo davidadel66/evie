@@ -109,6 +109,9 @@ function recordedBranch(events: readonly StoredEvent[]): string | undefined {
 // together, as some of the models take no more.
 const SHOWN_IMAGES = 4
 const SHOWN_BASE64 = 16 * 1024 * 1024
+// How many of those places the owner's newest images keep, ahead of the
+// pictures tools made.
+const OWNERS_FIRST = 2
 
 // A reply that did not finish, by how it ended: what the model is told, and
 // what the turn's failure says when it was the last of three in a row.
@@ -197,35 +200,46 @@ export function createLoop(options: LoopOptions): Loop {
   const takesImages = new Map<string, boolean>()
 
   // The images in a conversation that its model is shown, by their path,
-  // whether the owner attached them or a tool made them: none, unless its provider says the model takes images, which is
-  // asked only when there is an image to show; then the newest four it can
-  // be shown, at most 16 MB of base64 together. When the provider cannot
+  // whether the owner attached them or a tool made them: none, unless its
+  // provider says the model takes images, which is asked only when there
+  // is an image to show; then four it can be shown, at most 16 MB of base64
+  // together. The owner's newest two come first, then the newest pictures
+  // the tools made, then the owner's others, so that a run of screenshots
+  // does not push out what the owner gave to compare them with. An image
+  // there is no room for is said to be left out. When the provider cannot
   // tell, the last answer it gave for the model holds; with none, it is not
   // known, and the model is not told the images cannot be shown. Read again
   // for each request, so that a model switched to that takes none is given
   // their paths.
   async function imagesIn(events: readonly StoredEvent[], modelName: string, signal: AbortSignal): Promise<ShownImages> {
     const images = new Map<string, string>()
-    const attached = conversationOf(events).kept.flatMap((event) =>
-      event.type === "user_message" ? (event.body.attachments ?? []) : event.type === "tool_result" ? (event.body.images ?? []) : [],
-    )
-    const pictures = attached.filter((each) => each.type.startsWith("image/"))
-    if (pictures.length === 0 || !options.image || !provider.takesImages) return { images }
+    const { kept } = conversationOf(events)
+    const owners = kept.flatMap((event) => (event.type === "user_message" ? (event.body.attachments ?? []) : [])).filter((each) => each.type.startsWith("image/")).toReversed()
+    const made = kept.flatMap((event) => (event.type === "tool_result" ? (event.body.images ?? []) : [])).toReversed()
+    if (owners.length + made.length === 0 || !options.image || !provider.takesImages) return { images }
     const answer = await untilAborted(provider.takesImages(modelName), signal)
     if (answer !== undefined) takesImages.set(modelName, answer)
     const takes = takesImages.get(modelName)
     if (takes === undefined) return { images, unknown: true }
     if (!takes) return { images }
+    const leftOut = new Set<string>()
     let total = 0
-    for (const each of pictures.toReversed()) {
-      if (images.size === SHOWN_IMAGES) break
+    for (const each of [...owners.slice(0, OWNERS_FIRST), ...made, ...owners.slice(OWNERS_FIRST)]) {
       if (refusedImages.has(each.path) || images.has(each.path)) continue
+      if (images.size === SHOWN_IMAGES) {
+        leftOut.add(each.path)
+        continue
+      }
       const data = await options.image(each)
-      if (data === undefined || total + data.length > SHOWN_BASE64) continue
+      if (data === undefined) continue
+      if (total + data.length > SHOWN_BASE64) {
+        leftOut.add(each.path)
+        continue
+      }
       total += data.length
       images.set(each.path, data)
     }
-    return { images }
+    return { images, ...(leftOut.size > 0 && { leftOut }) }
   }
 
   // ---- Compaction ---------------------------------------------------------------

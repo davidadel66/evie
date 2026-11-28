@@ -90,3 +90,16 @@ test("a model that does not take images is given a picture's path instead", asyn
     text: `Drew square.\n\n[Picture: "square.png" (image/png, 33 bytes), kept at ${JSON.stringify(path)}. It cannot be shown to you as an image here, so only its path is given.]`,
   })
 })
+
+test("the owner's newest two images keep their places among the four a request carries, and the rest go to the newest pictures the tools made", async () => {
+  const script: ScriptedReply[] = [{ text: [], calls: ["a", "b", "c", "d"].map((name) => ({ name: "draw", input: { name } })) }, { text: ["Four squares."] }]
+  const run = await start(script, () => true)
+  const design = await run.evie.attachments.save(run.session, "design.png", png(9, 9))
+
+  await say(run, "Make it match.", run.session, [design.path])
+
+  const sent = run.model.requests[1]!.messages.flatMap((message) => ("images" in message && message.images ? message.images : []))
+  expect(sent).toEqual([{ type: "image/png", data: Buffer.from(png(9, 9)).toString("base64") }, ...[1, 2, 3].map(() => ({ type: "image/png", data: BASE64 }))])
+  const tool = run.model.requests[1]!.messages.find((message) => message.role === "tool")!
+  expect(tool.text).toEndWith("It is not among the images shown to you now, so only its path is given.]")
+})

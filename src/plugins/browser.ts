@@ -1,12 +1,13 @@
 import { realpathSync } from "node:fs"
-import { rm, stat, writeFile } from "node:fs/promises"
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path"
+import { rm, stat } from "node:fs/promises"
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path"
 import type { Browser, BrowserContext, Page } from "playwright-core"
-import { folderAt, IMAGE_LIMIT, IMAGE_SIDE, numbered, pictureIn, today } from "../core/attachments.ts"
+import { folderAt, IMAGE_LIMIT, IMAGE_SIDE, pictureIn, today, writeNew } from "../core/attachments.ts"
 import { dataFolder } from "../core/evie.ts"
-import { storageFolder } from "../core/storage.ts"
+import { STORAGE_FILE_LIMIT, storageFolder } from "../core/storage.ts"
 import type { Plugin, Tool, ToolContext, ToolOutput } from "../core/types.ts"
 import { displayPath, resolvePath } from "./files/paths.ts"
+import { ownShownFolder } from "./show/files.ts"
 
 // The built-in browser plugin. It adds one tool, screenshot, with which
 // evie sees a page as it looks: a web page, such as a dev server on this
@@ -22,25 +23,33 @@ import { displayPath, resolvePath } from "./files/paths.ts"
 // so a sign-in link opened once keeps that session signed in.
 //
 // An HTML file is opened from a made-up web address that only this browser
-// answers, with the files in its folder and the folders inside it, never a
-// hidden one, such as `.env`, and nothing above it. That is what the
-// permissions plugin holds a picture of a file to: reading its folder.
+// answers, with the files a page is built from in its folder and the
+// folders inside it: never a hidden one, such as `.env`, a file of any
+// other kind, such as a key, or anything above it. That is what the
+// permissions plugin holds a picture of a file to: reading its folder. The
+// page reaches no other address, so that what it reads cannot leave.
 //
 // Each picture is kept in the project's Storage, in
-// `.evie/screenshots/<date>/`, or with no project in the data folder, under
-// the session, and deleted with it.
+// `.evie/screenshots/<date>/`, or with no project in the data folder, with
+// what the session shows, where it can show it, and deleted with it.
 
 export type BrowserOptions = {
   // The folder evie keeps its state in. Defaults to the usual place.
   dataFolder?: string
-  // How long the browser is kept for a session after its last picture.
-  idleMinutes?: number
 }
+
+// What a picture is taken of: the address the browser opens, what the
+// model is told it is, and for an HTML file, the folder its page is served
+// from. And how it is taken, as the call asked.
+type Opened = { address: string; shown: string; folder?: string }
+type Wanted = { width: number; height: number; fullPage: boolean; waitFor: string; waitSeconds: number }
 
 const DEFAULT = { width: 1280, height: 800, waitSeconds: 10 }
 const WIDTHS = { least: 320, most: 2560 }
 const HEIGHTS = { least: 320, most: 4000 }
 const MOST_WAIT_SECONDS = 30
+// How long the browser keeps a session's cookies after its last picture.
+const IDLE_MINUTES = 10
 // How long a page has to load, and then to stop loading more, before the
 // picture is taken anyway.
 const LOAD_SECONDS = 30
@@ -52,30 +61,39 @@ const MOST_ERROR_CHARACTERS = 500
 // The made-up address an HTML file is opened from. Nothing answers it but
 // this plugin.
 const FILES = "http://files.evie.invalid"
+// The kinds of file a page is built from, by their endings: the only ones
+// served to a page opened from a file.
+const SERVED = new Set([".html", ".htm", ".css", ".js", ".mjs", ".map", ".json", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".webm", ".mp3", ".wav", ".ogg", ".wasm"])
 
 export function browser(options: BrowserOptions = {}): Plugin & { close(): Promise<void> } {
   const home = options.dataFolder ?? dataFolder({})
-  const idle = (options.idleMinutes ?? 10) * 60_000
 
   // The browser while one is running, and each session's cookies in it.
   let running: Promise<Browser> | undefined
   const sessions = new Map<string, { context: Promise<BrowserContext>; timer?: ReturnType<typeof setTimeout> }>()
 
   function browserNow(): Promise<Browser> {
-    running ??= launch().then(
+    if (running !== undefined) return running
+    const starting: Promise<Browser> = launch().then(
       (started) => {
+        // A browser that crashed takes its sessions' cookies with it. One
+        // that was closed has let them go already, and may have been
+        // followed by another, which is left alone.
         started.on("disconnected", () => {
+          if (running !== starting) return
           running = undefined
+          for (const held of sessions.values()) clearTimeout(held.timer)
           sessions.clear()
         })
         return started
       },
       (cause) => {
-        running = undefined
+        if (running === starting) running = undefined
         throw cause
       },
     )
-    return running
+    running = starting
+    return starting
   }
 
   // A session's own cookies, kept until it has taken no picture for a
@@ -89,7 +107,7 @@ export function browser(options: BrowserOptions = {}): Plugin & { close(): Promi
       context.catch(() => sessions.delete(session))
     }
     clearTimeout(held.timer)
-    held.timer = setTimeout(() => void forget(session), idle)
+    held.timer = setTimeout(() => void forget(session), IDLE_MINUTES * 60_000)
     held.timer.unref?.()
     return held.context
   }
@@ -139,7 +157,6 @@ export function browser(options: BrowserOptions = {}): Plugin & { close(): Promi
       },
     },
     async run(input, context): Promise<ToolOutput> {
-      const refused = (why: string) => `No picture taken: ${why}`
       const url = typeof input.url === "string" ? input.url.trim() : ""
       const path = typeof input.path === "string" ? input.path.trim() : ""
       if (url === "" && path === "") return refused("give `url`, the address of a web page, or `path`, the path of an HTML file.")
@@ -152,7 +169,7 @@ export function browser(options: BrowserOptions = {}): Plugin & { close(): Promi
       if (waitSeconds < 1 || waitSeconds > MOST_WAIT_SECONDS) return refused(`\`waitSeconds\` is from 1 to ${MOST_WAIT_SECONDS}.`)
 
       // What is opened: the web address, or the file from its own folder.
-      let opened: { address: string; shown: string; folder?: string }
+      let opened: Opened
       if (url !== "") {
         let address: URL
         try {
@@ -168,43 +185,68 @@ export function browser(options: BrowserOptions = {}): Plugin & { close(): Promi
         const resolved = resolvePath(path, context)
         if ("failure" in resolved) return refused(resolved.failure)
         const real = realNow(resolved.absolute)
-        if (real === undefined || !(await stat(real)).isFile()) return refused(`there is no file at ${path}.`)
+        const file = real === undefined ? undefined : await stat(real).catch(() => undefined)
+        if (real === undefined || !file?.isFile()) return refused(`there is no file at ${path}.`)
         opened = { address: `${FILES}/${encodeURIComponent(basename(real))}`, shown: displayPath(resolved.absolute, context), folder: dirname(real) }
       }
 
+      // A turn cancelled while the browser starts goes no further.
+      const cancelled = () => {
+        if (context.signal.aborted) throw new Error("The turn was cancelled.")
+      }
       let browsing: BrowserContext
       try {
         browsing = await contextFor(context.session)
+        cancelled()
       } catch (cause) {
+        if (context.signal.aborted) throw cause
         return refused(`no browser could be started. Install Google Chrome, or run \`bunx playwright-core install chromium-headless-shell\`. (${firstLine(cause)})`)
       }
-      const page = await browsing.newPage()
-      const stop = () => void page.close().catch(() => {})
+      const wanted: Wanted = { width, height, fullPage: input.fullPage === true, waitFor: typeof input.waitFor === "string" ? input.waitFor : "", waitSeconds }
+      let page: Page | undefined
+      const stop = () => void page?.close().catch(() => {})
       context.signal.addEventListener("abort", stop, { once: true })
       try {
-        return await picture(page, opened, { width, height, fullPage: input.fullPage === true, waitFor: typeof input.waitFor === "string" ? input.waitFor : "", waitSeconds }, context)
+        page = await browsing.newPage()
+        cancelled()
+        return await picture(page, opened, wanted, context)
+      } catch (cause) {
+        // A failure the model can do something about is said, as a result:
+        // the browser stopped, or the picture could not be kept. A cancel,
+        // and a mistake in this code, are thrown on.
+        if (context.signal.aborted || cause instanceof TypeError || cause instanceof ReferenceError || cause instanceof RangeError) throw cause
+        if (cause instanceof LinkOut) return refused(cause.message)
+        if (typeof (cause as { code?: unknown }).code === "string") return refused(`the picture could not be kept: ${firstLine(cause)}`)
+        return refused(`the browser failed while taking it: ${firstLine(cause).replace(/\.?$/, ".")} Try again: a browser that stopped is started again.`)
       } finally {
         context.signal.removeEventListener("abort", stop)
-        await page.close().catch(() => {})
+        await page?.close().catch(() => {})
       }
     },
   }
 
-  async function picture(
-    page: Page,
-    opened: { address: string; shown: string; folder?: string },
-    wanted: { width: number; height: number; fullPage: boolean; waitFor: string; waitSeconds: number },
-    context: ToolContext,
-  ): Promise<ToolOutput> {
+  async function picture(page: Page, opened: Opened, wanted: Wanted, context: ToolContext): Promise<ToolOutput> {
     const errors: string[] = []
     const heard = (text: string) => errors.push(oneLine(text))
     page.on("console", (message) => message.type() === "error" && heard(message.text()))
     page.on("pageerror", (error) => heard(String(error)))
+    // The addresses a page opened from a file asked for, which it did not reach.
+    const elsewhere = new Set<string>()
     if (opened.folder !== undefined) {
       const folder = opened.folder
-      await page.route(`${FILES}/**`, (route) => {
-        const file = servedFrom(folder, new URL(route.request().url()).pathname)
+      await page.route("**/*", (route) => {
+        const address = new URL(route.request().url())
+        if (address.protocol === "data:" || address.protocol === "blob:") return route.continue()
+        if (address.origin !== FILES) {
+          elsewhere.add(address.origin)
+          return route.abort("blockedbyclient")
+        }
+        const file = servedFrom(folder, address.pathname)
         return file === undefined ? route.fulfill({ status: 404, contentType: "text/plain", body: "Not found." }) : route.fulfill({ path: file })
+      })
+      await page.routeWebSocket(/.*/, (socket) => {
+        elsewhere.add(new URL(socket.url()).origin)
+        return socket.close()
       })
     }
     await page.setViewportSize({ width: wanted.width, height: wanted.height })
@@ -215,7 +257,7 @@ export function browser(options: BrowserOptions = {}): Plugin & { close(): Promi
       status = (await page.goto(opened.address, { waitUntil: "load", timeout: LOAD_SECONDS * 1000 }))?.status()
     } catch (cause) {
       if (context.signal.aborted) throw cause
-      return `No picture taken: ${opened.shown} could not be opened: ${firstLine(cause).replace(/^page\.goto: /, "")}`
+      return refused(`${opened.shown} could not be opened: ${firstLine(cause).replace(/^page\.goto: /, "")}`)
     }
     await page.waitForLoadState("networkidle", { timeout: SETTLE_SECONDS * 1000 }).catch(() => {})
     if (status !== undefined && status >= 400) said.push(`The page answered with status ${status}.`)
@@ -241,18 +283,24 @@ export function browser(options: BrowserOptions = {}): Plugin & { close(): Promi
     }
     const take = (type: "png" | "jpeg") =>
       page.screenshot({ type, animations: "disabled", ...(type === "jpeg" && { quality: 70 }), ...(wanted.fullPage && { fullPage: true }), ...(clip && { clip }) })
+    // A picture is kept small enough for Storage to open and a model to be
+    // shown: a PNG, or a JPEG when the PNG would be too big, as a page full
+    // of photos makes it.
     let bytes = await take("png")
-    if (bytes.byteLength > IMAGE_LIMIT) bytes = await take("jpeg")
+    if (bytes.byteLength > Math.min(STORAGE_FILE_LIMIT, IMAGE_LIMIT)) bytes = await take("jpeg")
+    if (elsewhere.size > 0) {
+      said.push(`It asked for addresses outside its folder, which were not reached: ${[...elsewhere].join(", ")}. To see the page with them, serve its folder and give the address as \`url\`.`)
+    }
     const title = await page.title().catch(() => "")
     const shown = opened.folder === undefined ? page.url() : opened.shown
 
-    const kept = await keep(keptIn(context), bytes, pictureIn(bytes)?.type === "image/jpeg" ? "screenshot.jpg" : "screenshot.png")
-    const size = pictureIn(bytes)
+    const taken = pictureIn(bytes)
+    const kept = await writeNew(await folderAt(keptIn(context), today(), () => new LinkOut()), taken?.type === "image/jpeg" ? "screenshot.jpg" : "screenshot.png", bytes)
     const listed = errors.slice(0, MOST_ERRORS).map((error) => `- ${error}`)
     const more = errors.length > MOST_ERRORS ? [`- and ${errors.length - MOST_ERRORS} more`] : []
     return {
       text: [
-        `A picture of ${shown}${title === "" ? "" : ` (${JSON.stringify(title)})`}${wanted.fullPage ? ", the whole page" : ""}, ${size?.width} × ${size?.height}, kept at ${JSON.stringify(displayPath(kept, context))}.`,
+        `A picture of ${shown}${title === "" ? "" : ` (${JSON.stringify(title)})`}${wanted.fullPage ? ", the whole page" : ""}, ${taken?.width} × ${taken?.height}, kept at ${JSON.stringify(displayPath(kept, context))}.`,
         ...said,
         errors.length === 0 ? "Its console reported no errors." : `Its console reported ${errors.length} error${errors.length === 1 ? "" : "s"}:`,
         ...listed,
@@ -281,29 +329,25 @@ export function browser(options: BrowserOptions = {}): Plugin & { close(): Promi
   }
 }
 
-// A session with no project keeps its pictures in the data folder, under the
-// session, as `screenshots/<session>/2026-11-28/screenshot.png`.
-const ownFolder = (home: string, session: string) => join(realNow(home) ?? home, "screenshots", session)
+// A session with no project keeps its pictures in the data folder, with
+// what it shows, as `shown/<session>/screenshots/2026-11-28/screenshot.png`,
+// where it may show them, and where they go with it.
+const ownFolder = (home: string, session: string) => join(ownShownFolder(realNow(home) ?? home, session), "screenshots")
 
-// Keeps a picture in today's folder under `root`, under a name not taken
-// yet, and gives back its full path as it really is.
-async function keep(root: string, bytes: Uint8Array, name: string): Promise<string> {
-  const day = await folderAt(root, today(), () => new Error("The folder screenshots are kept in leads through a link to somewhere else, so nothing is kept there. Remove the link, and take the picture again."))
-  for (let count = 1; ; count++) {
-    const path = join(day, count === 1 ? name : numbered(name, count))
-    try {
-      await writeFile(path, bytes, { flag: "wx" })
-      return path
-    } catch (cause) {
-      if ((cause as { code?: string }).code !== "EEXIST") throw cause
-    }
+// What a call that takes no picture says, and why.
+const refused = (why: string) => `No picture taken: ${why}`
+
+// The folder pictures are kept in leads through a link.
+class LinkOut extends Error {
+  constructor() {
+    super("the folder pictures are kept in leads through a link to somewhere else, so nothing is kept there. Remove the link, and take the picture again.")
   }
 }
 
-// The file an HTML file's page asks for, by the path of its address: one in
-// the page's folder or a folder inside it, as it really is, and never one
-// whose name, or a folder's on the way, starts with a dot. Nothing for any
-// other.
+// The file an HTML file's page asks for, by the path of its address: one of
+// a kind a page is built from, in the page's folder or a folder inside it,
+// as it really is, and never one whose name, or a folder's on the way,
+// starts with a dot. Nothing for any other.
 function servedFrom(folder: string, pathname: string): string | undefined {
   let parts: string[]
   try {
@@ -316,7 +360,7 @@ function servedFrom(folder: string, pathname: string): string | undefined {
   if (real === undefined) return undefined
   const inside = relative(folder, real)
   if (inside === "" || inside.startsWith(`..${sep}`) || inside === ".." || isAbsolute(inside)) return undefined
-  if (inside.split(sep).some((part) => part.startsWith("."))) return undefined
+  if (inside.split(sep).some((part) => part.startsWith(".")) || !SERVED.has(extname(real).toLowerCase())) return undefined
   return real
 }
 

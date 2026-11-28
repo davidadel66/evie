@@ -410,7 +410,8 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 // `details`, plain JSON that the log keeps beside the text for clients to
 // read, such as the files the show tool showed, and that is never sent to
 // the model; and with `images`, the full paths of pictures the tool made
-// and kept, such as a screenshot, each a PNG, JPEG, GIF or WebP file. A
+// and kept, such as a screenshot, each a PNG, JPEG, GIF or WebP file at
+// its path as it really is, with no link on the way, as `realpath` gives. A
 // model that takes images is shown them after the step's results, as an
 // owner's attached images are shown; any other is told where they are.
 export type ToolOutput = string | { text: string; details?: Json; images?: string[] }

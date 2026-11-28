@@ -379,7 +379,9 @@ export function questionFor(call: CheckedToolCall, asking: readonly Act[], folde
       : `Let evie show you these files${outside && " from outside the project"}? A copy of each is kept in Storage.\n\n  ${files.join("\n  ")}`
   }
   if (call.name === "screenshot") {
-    const page = fullPath(String(call.input.path ?? ""), folder)
+    const given = call.input.path
+    if (typeof given !== "string" || given === "") return `Let evie open ${typeof call.input.url === "string" ? call.input.url : "a web page"} in a browser?`
+    const page = fullPath(given, folder)
     const outside = isInside(folder, page) ? "" : ", which is outside the project"
     return `Let evie open ${shown(page, folder)} in a browser${outside}? The page can load the files in ${shown(dirname(page), folder)} and the folders inside it, except hidden ones.`
   }

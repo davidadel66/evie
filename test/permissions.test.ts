@@ -289,6 +289,14 @@ test("a picture of a web page is using the web, and asks nothing; one of a file 
   expect(ran).toHaveLength(8)
 })
 
+test("when a rule asks before using the web, a picture of a web page asks about the address", async () => {
+  const { attempt, asked } = await start({ mode: "auto", rules: [{ action: "web", effect: "ask" }] })
+
+  expect(await attempt(screenshotOf({ url: "https://example.com/beds" }), YES)).toBe("done")
+
+  expect(asked.at(-1)?.text).toBe("Let evie open https://example.com/beds in a browser?")
+})
+
 test("a rule that denies reading a file stops show from showing it too", async () => {
   const { attempt, asked, ran } = await start({ mode: "auto", rules: [{ action: "read", match: "*.secret.png", effect: "deny" }] })
 
