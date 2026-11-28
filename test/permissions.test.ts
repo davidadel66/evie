@@ -825,6 +825,32 @@ test("in auto mode any command runs without asking inside the project and the te
   expect(asked).toEqual([])
 })
 
+test("in auto mode the pattern a search is given, and a sed or awk script, is not a place, while the files they read still are", async () => {
+  const { attempt, asked } = await start({ mode: "auto" })
+  const searches = [
+    'grep -n "// ---- Storage" src/core/types.ts',
+    "rg '/api/v1' src",
+    "grep -A 3 '/etc/hosts' notes.md",
+    "grep -e x -e '/opt' src",
+    'git grep "/usr/lib"',
+    "sed -n '/start/,/end/p' notes.md",
+    "awk '/^#/ { print }' notes.md",
+  ]
+  for (const command of searches) expect(await attempt(shell(command))).toBe("done")
+  expect(asked).toEqual([])
+
+  for (const command of ["grep -n x /somewhere/else/notes.md", "grep -e x /somewhere/else", "rg --files /somewhere/else", "sed -f /somewhere/else/edit.sed notes.md"]) {
+    await attempt(shell(command), NO)
+  }
+  // Each is asked about; a place that is not there is named by the folder it would be in.
+  expect(asked.map((question) => question.text.split("\n").at(-1))).toEqual([
+    "It works outside the project, in /somewhere/else.",
+    "It works outside the project, in /somewhere.",
+    "It works outside the project, in /somewhere.",
+    "It works outside the project, in /somewhere/else.",
+  ])
+})
+
 test("in auto mode a place built from a variable is not asked about, as OpenCode does not, since it cannot be told before the command runs", async () => {
   const { attempt, asked } = await start({ mode: "auto" })
 

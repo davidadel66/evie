@@ -165,15 +165,69 @@ export function cdTarget(part: string): string | undefined {
 export function placesIn(part: string, withProgram = true): string[] {
   const { text, unquote } = setQuotesAside(part)
   const program = withProgram ? undefined : text.split(/\s+/).find((word) => word !== "" && !isAssignment(word) && !/^[({!]+$/.test(word))
+  const pieces = text.split(/[\s<>={},;()|&]+/)
+  const patterns = patternsIn(pieces.map(unquote))
   const places: string[] = []
-  for (const piece of text.split(/[\s<>={},;()|&]+/)) {
-    if (piece === "" || piece === program) continue
+  for (const [at, piece] of pieces.entries()) {
+    if (piece === "" || piece === program || patterns.has(at)) continue
     const word = unquote(piece).replace(/["']/g, "")
     if (word === "" || /^[a-z][a-z0-9+.-]*:\/\//i.test(word)) continue
     if (!word.startsWith("-")) places.push(word)
     else if (!word.startsWith("--") && word.length > 2) places.push(word.slice(2))
   }
   return places
+}
+
+// Programs whose first word that is not an option is what they look for or
+// do, not a place: a search's pattern, or a sed or awk script. A pattern
+// such as `grep "// ----" src` starts with a slash, and is no folder.
+const PATTERN_FIRST = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "gsed", "awk", "gawk", "mawk", "nawk"])
+// Their options that take the next word as a value, so that it is not
+// taken for the pattern: `grep -A 3 "x" notes.md`.
+const TAKES_VALUE = new Set(["-A", "-B", "-C", "-m", "-d", "-D", "-g", "-t", "-T", "-M", "-j", "-F", "-v", "--after-context", "--before-context", "--context", "--max-count", "--glob", "--iglob", "--type", "--type-not", "--max-columns", "--threads", "--include", "--exclude", "--exclude-dir", "--color", "--colors", "--sort", "--sortr", "--field-separator", "--assign"])
+// Options that give the pattern or the script themselves, the next word
+// being it, after which the first plain word is a file: `grep -e x notes.md`.
+const GIVES_PATTERN = new Set(["-e", "--regexp", "--expression"])
+// Options that read the pattern or script from a file, which is a place,
+// or that mean no pattern is given at all: `rg --files src`.
+const PATTERN_ELSEWHERE = new Set(["-f", "--file"])
+const NO_PATTERN = new Set(["--files", "--type-list"])
+
+// Which of a command's words, by their place among them, are patterns or
+// scripts rather than places, as `placesIn` splits it, for the programs in
+// PATTERN_FIRST and `git grep`. Every word that is not one is left a place,
+// so a file a search reads is still asked about.
+function patternsIn(words: string[]): Set<number> {
+  const patterns = new Set<number>()
+  let at = words.findIndex((word) => word !== "" && !isAssignment(word) && !/^[({!]+$/.test(word))
+  if (at === -1) return patterns
+  const name = words[at]!.slice(words[at]!.lastIndexOf("/") + 1)
+  if (name === "git" && words[at + 1] === "grep") at += 1
+  else if (!PATTERN_FIRST.has(name)) return patterns
+  let given = false
+  for (at += 1; at < words.length; at += 1) {
+    const word = words[at]!
+    if (word === "") continue
+    if (word === "--") {
+      if (!given) patterns.add(at + 1)
+      break
+    }
+    if (word.startsWith("-") && word !== "-") {
+      if (GIVES_PATTERN.has(word)) {
+        patterns.add(at + 1)
+        given = true
+        at += 1
+      } else if (PATTERN_ELSEWHERE.has(word)) {
+        given = true
+        at += 1
+      } else if (NO_PATTERN.has(word)) given = true
+      else if (TAKES_VALUE.has(word)) at += 1
+      continue
+    }
+    if (!given) patterns.add(at)
+    break
+  }
+  return patterns
 }
 
 // ---- Heredocs -----------------------------------------------------------------------------
