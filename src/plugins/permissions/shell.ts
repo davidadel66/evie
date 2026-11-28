@@ -164,64 +164,130 @@ export function cdTarget(part: string): string | undefined {
 // /usr/bin/env is not working in /usr/bin.
 export function placesIn(part: string, withProgram = true): string[] {
   const { text, unquote } = setQuotesAside(part)
-  const program = withProgram ? undefined : text.split(/\s+/).find((word) => word !== "" && !isAssignment(word) && !/^[({!]+$/.test(word))
-  const pieces = text.split(/[\s<>={},;()|&]+/)
-  const patterns = patternsIn(pieces.map(unquote))
+  const words = text.split(/\s+/).filter((word) => word !== "")
+  const program = withProgram ? undefined : words.find((word) => !isAssignment(word) && !/^[({!]+$/.test(word))
+  // A search's pattern, or a sed or awk script, is one whole word as the
+  // shell hands it over, so it is told apart before words are split further.
+  const patterns = patternsIn(words, unquote)
   const places: string[] = []
-  for (const [at, piece] of pieces.entries()) {
-    if (piece === "" || piece === program || patterns.has(at)) continue
-    const word = unquote(piece).replace(/["']/g, "")
-    if (word === "" || /^[a-z][a-z0-9+.-]*:\/\//i.test(word)) continue
-    if (!word.startsWith("-")) places.push(word)
-    else if (!word.startsWith("--") && word.length > 2) places.push(word.slice(2))
+  for (const [at, whole] of words.entries()) {
+    if (patterns.has(at)) continue
+    for (const piece of whole.split(/[<>={},;()|&]+/)) {
+      if (piece === "" || piece === program) continue
+      const word = unquote(piece).replace(/["']/g, "")
+      if (word === "" || /^[a-z][a-z0-9+.-]*:\/\//i.test(word)) continue
+      if (!word.startsWith("-")) places.push(word)
+      else if (!word.startsWith("--") && word.length > 2) places.push(word.slice(2))
+    }
   }
   return places
 }
 
-// Programs whose first word that is not an option is what they look for or
-// do, not a place: a search's pattern, or a sed or awk script. A pattern
-// such as `grep "// ----" src` starts with a slash, and is no folder.
-const PATTERN_FIRST = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "gsed", "awk", "gawk", "mawk", "nawk"])
-// Their options that take the next word as a value, so that it is not
-// taken for the pattern: `grep -A 3 "x" notes.md`.
-const TAKES_VALUE = new Set(["-A", "-B", "-C", "-m", "-d", "-D", "-g", "-t", "-T", "-M", "-j", "-F", "-v", "--after-context", "--before-context", "--context", "--max-count", "--glob", "--iglob", "--type", "--type-not", "--max-columns", "--threads", "--include", "--exclude", "--exclude-dir", "--color", "--colors", "--sort", "--sortr", "--field-separator", "--assign"])
-// Options that give the pattern or the script themselves, the next word
-// being it, after which the first plain word is a file: `grep -e x notes.md`.
-const GIVES_PATTERN = new Set(["-e", "--regexp", "--expression"])
-// Options that read the pattern or script from a file, which is a place,
-// or that mean no pattern is given at all: `rg --files src`.
-const PATTERN_ELSEWHERE = new Set(["-f", "--file"])
-const NO_PATTERN = new Set(["--files", "--type-list"])
+// How a program whose first plain word is a pattern or a script reads its
+// options, as far as telling that word apart needs: `grep "// ----" src`
+// searches for a pattern that starts with a slash, and names no folder.
+//
+// Only options known to take a value are listed. One listed that takes
+// none would swallow the pattern, and the file after it would be taken for
+// the pattern and never asked about. One left out makes, at worst, its
+// value taken for the pattern, and the pattern asked about as a place.
+type Grammar = {
+  // Options that take a value: short ones by their letters, which take the
+  // rest of their word or else the next word, and long ones, which take
+  // what follows "=" or else the next word.
+  short: string
+  long: readonly string[]
+  // Options whose value is the pattern or script itself; after one, the
+  // first plain word is a file.
+  pattern: { short: string; long: readonly string[] }
+  // Options whose value is a file the pattern or script is read from.
+  file: { short: string; long: readonly string[] }
+  // Options after which no pattern is given at all.
+  none?: readonly string[]
+}
+const GREP: Grammar = {
+  short: "ABCmdD",
+  long: ["--after-context", "--before-context", "--context", "--max-count", "--directories", "--devices", "--label", "--include", "--exclude", "--exclude-dir", "--exclude-from", "--binary-files", "--group-separator", "--max-depth", "--threads"],
+  pattern: { short: "e", long: ["--regexp"] },
+  file: { short: "f", long: ["--file"] },
+}
+const RIPGREP: Grammar = {
+  short: "ABCmgtTMjrEd",
+  long: [
+    ...["--after-context", "--before-context", "--context", "--max-count", "--glob", "--iglob", "--type", "--type-not", "--type-add", "--type-clear", "--max-columns", "--threads"],
+    ...["--replace", "--encoding", "--max-depth", "--sort", "--sortr", "--color", "--colors", "--context-separator", "--field-context-separator", "--field-match-separator"],
+    ...["--path-separator", "--pre", "--pre-glob", "--max-filesize", "--ignore-file", "--engine", "--dfa-size-limit", "--regex-size-limit", "--hostname-bin", "--hyperlink-format"],
+  ],
+  pattern: { short: "e", long: ["--regexp"] },
+  file: { short: "f", long: ["--file"] },
+  none: ["--files", "--type-list"],
+}
+// macOS's sed takes the extension -i keeps as a word of its own, and GNU
+// sed only joined to it, so -i is left out: an extension taken for the
+// script leaves the script taken for a place, which is asked about.
+const SED: Grammar = { short: "", long: ["--line-length"], pattern: { short: "e", long: ["--expression"] }, file: { short: "f", long: ["--file"] } }
+const AWK: Grammar = { short: "FvilW", long: ["--field-separator", "--assign", "--include", "--load"], pattern: { short: "", long: [] }, file: { short: "fE", long: ["--file", "--exec"] } }
+const GRAMMARS: Record<string, Grammar> = { grep: GREP, egrep: GREP, fgrep: GREP, rg: RIPGREP, sed: SED, gsed: SED, awk: AWK, gawk: AWK, mawk: AWK, nawk: AWK }
 
-// Which of a command's words, by their place among them, are patterns or
-// scripts rather than places, as `placesIn` splits it, for the programs in
-// PATTERN_FIRST and `git grep`. Every word that is not one is left a place,
-// so a file a search reads is still asked about.
-function patternsIn(words: string[]): Set<number> {
+// Which of a command's words, by their place among `words`, which are as
+// `setQuotesAside` leaves them, are a pattern or a script rather than a
+// place, for the programs in GRAMMARS and `git grep`. Every other word is
+// left a place, so a file a search reads is still asked about.
+function patternsIn(words: readonly string[], unquote: (text: string) => string): Set<number> {
   const patterns = new Set<number>()
-  let at = words.findIndex((word) => word !== "" && !isAssignment(word) && !/^[({!]+$/.test(word))
+  let at = words.findIndex((word) => !isAssignment(word) && !/^[({!]+$/.test(word))
   if (at === -1) return patterns
-  const name = words[at]!.slice(words[at]!.lastIndexOf("/") + 1)
-  if (name === "git" && words[at + 1] === "grep") at += 1
-  else if (!PATTERN_FIRST.has(name)) return patterns
+  const first = unquote(words[at]!).replace(/^[({!]+/, "")
+  const name = first.slice(first.lastIndexOf("/") + 1)
+  const gitGrep = name === "git" && words[at + 1] === "grep"
+  const grammar = gitGrep ? GREP : GRAMMARS[name]
+  if (grammar === undefined) return patterns
+  if (gitGrep) at += 1
   let given = false
   for (at += 1; at < words.length; at += 1) {
-    const word = words[at]!
-    if (word === "") continue
+    // A redirect, with its target in the same word or the next. Quoted text
+    // has been set aside, so a quoted pattern such as '<div' is not one.
+    if (/^\d*[<>]/.test(words[at]!)) {
+      if (/^\d*[<>]+&?$/.test(words[at]!)) at += 1
+      continue
+    }
+    const word = unquote(words[at]!)
     if (word === "--") {
       if (!given) patterns.add(at + 1)
       break
     }
+    if (word.startsWith("--")) {
+      const option = word.split("=")[0]!
+      const joined = word.includes("=")
+      if (grammar.none?.includes(option)) given = true
+      else if (grammar.pattern.long.includes(option)) {
+        given = true
+        if (joined) patterns.add(at)
+        else patterns.add((at += 1))
+      } else if (grammar.file.long.includes(option)) {
+        given = true
+        if (!joined) at += 1
+      } else if (grammar.long.includes(option) && !joined) at += 1
+      continue
+    }
     if (word.startsWith("-") && word !== "-") {
-      if (GIVES_PATTERN.has(word)) {
-        patterns.add(at + 1)
-        given = true
-        at += 1
-      } else if (PATTERN_ELSEWHERE.has(word)) {
-        given = true
-        at += 1
-      } else if (NO_PATTERN.has(word)) given = true
-      else if (TAKES_VALUE.has(word)) at += 1
+      // Short options can be joined, as in -rn. The first that takes a value
+      // takes the rest of the word, or the next word when it is the last.
+      for (let letter = 1; letter < word.length; letter += 1) {
+        const char = word[letter]!
+        const rest = word.slice(letter + 1)
+        if (grammar.pattern.short.includes(char)) {
+          given = true
+          if (rest !== "") patterns.add(at)
+          else patterns.add((at += 1))
+          break
+        }
+        if (grammar.file.short.includes(char) || grammar.short.includes(char)) {
+          if (grammar.file.short.includes(char)) given = true
+          if (rest === "") at += 1
+          break
+        }
+      }
       continue
     }
     if (!given) patterns.add(at)
