@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { writeFile } from "node:fs/promises"
+import { open, writeFile } from "node:fs/promises"
 import { files } from "../src/index.ts"
 import { stored } from "./support/harness.ts"
 import { toolProject } from "./support/tool-project.ts"
@@ -97,6 +97,48 @@ test("read shows a file with Windows line endings without them", async () => {
   const { call } = await project({ "dos.txt": "alpha\r\nbeta\r\n" })
 
   expect(await call("read", { path: "dos.txt" })).toBe("1: alpha\n2: beta")
+})
+
+test("read cuts a very long line, and reads a file with no line break at its end, or only line breaks", async () => {
+  const { call } = await project({
+    "wide.txt": `${"a".repeat(2000)}\n${"b".repeat(2001)}\n${"é".repeat(2001)}\r\nlast`,
+    "breaks.txt": "\n\r\n\n",
+    "returns.txt": "one\r\r\ntwo\rthree\r",
+  })
+
+  expect(await call("read", { path: "wide.txt" })).toBe(
+    [`1: ${"a".repeat(2000)}`, `2: ${"b".repeat(2000)}… [line cut at 2000 characters]`, `3: ${"é".repeat(2000)}… [line cut at 2000 characters]`, "4: last"].join("\n"),
+  )
+  expect(await call("read", { path: "breaks.txt" })).toBe("1: \n2: \n3: ")
+  // Only a carriage return straight before a line feed is part of a line's ending.
+  expect(await call("read", { path: "returns.txt" })).toBe("1: one\r\n2: two\rthree\r")
+})
+
+test("read numbers the lines of a long file rightly wherever it is read from", async () => {
+  // Long enough to be read in several pieces, with lines of every length up to 300 characters.
+  const lines = Array.from({ length: 3000 }, (_, index) => `${index + 1} ${"señor ".repeat(index % 50)}`)
+  const { call } = await project({ "long.txt": `${lines.join("\r\n")}\r\n` })
+
+  expect(await call("read", { path: "long.txt", offset: 2990, limit: 3 })).toBe(
+    `2990: ${lines[2989]}\n2991: ${lines[2990]}\n2992: ${lines[2991]}\n\n[Showing lines 2990 to 2992 of 3000. Read on with offset: 2993.]`,
+  )
+  expect(await call("read", { path: "long.txt", offset: 3000, limit: 50 })).toBe(`3000: ${lines[2999]}`)
+  expect(await call("read", { path: "long.txt", offset: 3001 })).toBe("long.txt has only 3000 lines, so there is nothing at line 3001.")
+})
+
+test("read gives the lines asked for from a file too large to hold in memory", async () => {
+  const { call, path } = await project()
+  const lines = Array.from({ length: 600 }, (_, index) => `line ${index + 1} of the log`)
+  const file = await open(path("huge.log"), "w")
+  await file.write(`${lines.join("\n")}\n`)
+  // Five gigabytes, none of them written to the disk: more than can be read
+  // whole. What follows the lines is one more, of nothing but zero bytes.
+  await file.truncate(5 * 1024 ** 3)
+  await file.close()
+
+  expect(await call("read", { path: "huge.log", offset: 599, limit: 2 })).toBe(
+    "599: line 599 of the log\n600: line 600 of the log\n\n[Showing lines 599 to 600 of 601. Read on with offset: 601.]",
+  )
 })
 
 // ---- write ------------------------------------------------------------------------
