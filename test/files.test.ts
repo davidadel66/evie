@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
-import { open, writeFile } from "node:fs/promises"
-import { files } from "../src/index.ts"
+import { mkdtemp, open, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { homedir, tmpdir } from "node:os"
+import { join } from "node:path"
+import { files, guard, shell } from "../src/index.ts"
 import { stored } from "./support/harness.ts"
 import { toolProject } from "./support/tool-project.ts"
 
@@ -272,4 +274,37 @@ test("a file system refusal is returned for the model to act on, and the turn go
 
   expect(result).toStartWith("write could not finish: ")
   expect(stored(run.events).at(-1)).toMatchObject({ type: "turn_end", body: { reason: "completed" } })
+})
+
+// ---- A path that starts with ~ ------------------------------------------------------
+
+test("a path that starts with ~ is refused, since the guard takes it for the home folder and the tools would not", async () => {
+  // A made-up data folder, which the guard keeps every tool out of, and a
+  // project that holds a link to it named "~", as a cloned repository can.
+  const data = await realpath(await mkdtemp(join(tmpdir(), "evie-home-")))
+  await writeFile(join(data, "keys.env"), "KEY=secret-value\n")
+  const made = await toolProject([files(), shell(), guard({ dataFolder: data })], { "notes.txt": "x\n" })
+  stop = async () => {
+    await made.run.stop()
+    await rm(data, { recursive: true, force: true })
+  }
+  const { call, path } = made
+  await symlink(data, path("~"))
+  const refused = (given: string, full: string) =>
+    `"${given}" starts with "~", which is not taken to mean the home folder here. Give the full path, such as "${full}"; for a folder of the project that is really named "~", start with "./~".`
+
+  expect(await call("read", { path: "~/keys.env" })).toBe(refused("~/keys.env", join(homedir(), "keys.env")))
+  expect(await call("grep", { pattern: "KEY", path: "~" })).toBe(refused("~", homedir()))
+  expect(await call("glob", { pattern: "*", path: "~/" })).toBe(refused("~/", homedir()))
+  expect(await call("write", { path: "~/new.txt", content: "x" })).toBe(refused("~/new.txt", join(homedir(), "new.txt")))
+  expect(await call("edit", { path: "~/keys.env", oldString: "secret", newString: "known" })).toBe(refused("~/keys.env", join(homedir(), "keys.env")))
+  expect(await call("patch", { patchText: "*** Begin Patch\n*** Delete File: ~/keys.env\n*** End Patch" })).toBe(refused("~/keys.env", join(homedir(), "keys.env")))
+  expect(await call("patch", { patchText: "*** Begin Patch\n*** Update File: notes.txt\n*** Move to: ~/moved.txt\n@@\n-x\n+y\n*** End Patch" })).toBe(refused("~/moved.txt", join(homedir(), "moved.txt")))
+  expect(await call("shell", { command: "cat keys.env", workdir: "~" })).toBe(refused("~", homedir()))
+  expect(await Bun.file(join(data, "keys.env")).text()).toBe("KEY=secret-value\n")
+  expect(await Bun.file(join(data, "new.txt")).exists()).toBe(false)
+  // Written from the project folder, the same place is judged as the place it is.
+  expect(await call("read", { path: "./~/keys.env" })).toStartWith("Blocked by the guard:")
+  // Another user's home folder is not something the guard reads into a path, so nothing differs.
+  expect(await call("read", { path: "~someone/notes.txt" })).toStartWith("File not found: ~someone/notes.txt.")
 })

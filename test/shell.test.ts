@@ -38,6 +38,18 @@ test("shell runs in workdir when one is given", async () => {
   )
 })
 
+test("a workdir that starts with $HOME is refused, since it is a path and the permissions plugin would take it for the home folder", async () => {
+  // A folder really named "$HOME", as a cloned repository can hold.
+  const { run, call } = await project({ "$HOME/inner.txt": "" })
+  const refused = (given: string, full: string) =>
+    `"${given}" starts with $HOME, which is not filled in here: workdir is a path, not part of the command. Give the full path, such as "${full}"; ` +
+    'for a folder of the project that is really named so, start with "./". The command was not run.'
+
+  expect(await call("shell", { command: "pwd", workdir: "$HOME" })).toBe(refused("$HOME", homedir()))
+  expect(await call("shell", { command: "pwd", workdir: "${HOME}/code" })).toBe(refused("${HOME}/code", join(homedir(), "code")))
+  expect(await call("shell", { command: "pwd", workdir: "./$HOME" })).toBe(`${await realpath(run.projectFolder)}/$HOME`)
+})
+
 test("shell says when a command prints nothing", async () => {
   const { call } = await project()
 

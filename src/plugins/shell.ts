@@ -1,6 +1,6 @@
 import { readFileSync, renameSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { EndNotKnown } from "../core/jobs.ts"
 import { endedBy, endOf, exitFileOf, sameCommand, startCommand, startOf, stopGroup, type Ended, type Printed } from "../core/processes.ts"
 import { safeName } from "../core/tools.ts"
@@ -79,6 +79,17 @@ const shellTool: Tool = {
     let folder = context.folder ?? homedir()
     if (input.workdir !== undefined) {
       const workdir = input.workdir as string
+      // The folder is a path, taken as it is written. The permissions plugin
+      // reads one that starts with $HOME as the home folder, as it would be
+      // in the command, so such a one is refused: what was judged before the
+      // command runs must be the folder it then runs in.
+      const home = /^(\$HOME\b|\$\{HOME\})/.exec(workdir)
+      if (home) {
+        return (
+          `"${workdir}" starts with $HOME, which is not filled in here: workdir is a path, not part of the command. Give the full path, such as ` +
+          `"${resolve(homedir(), `.${workdir.slice(home[0].length)}`)}"; for a folder of the project that is really named so, start with "./". The command was not run.`
+        )
+      }
       const resolved = resolvePath(workdir, { ...context, folder })
       if ("failure" in resolved) return resolved.failure
       const info = await statOrMissing(resolved.absolute)
