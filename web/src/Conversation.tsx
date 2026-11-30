@@ -7,7 +7,7 @@ import { QueuedMessages } from "./Queued.tsx"
 import { Button } from "./components/ui/button.tsx"
 import { Composer, FileChip } from "./Composer.tsx"
 import type { Connection } from "./connection.ts"
-import { holdConversation, openDraft, type Conversation as Opened, type Draft as OpenedDraft, type Outgoing } from "./conversation.ts"
+import { apartFromReply, holdConversation, openDraft, type Conversation as Opened, type Draft as OpenedDraft, type Outgoing } from "./conversation.ts"
 import type { ShownAttachment } from "./attachments.ts"
 import { Dialog, DialogContent, DialogTitle } from "./components/ui/dialog.tsx"
 import { CaretRight, ChatsCircle, File as FileIcon, FileImage, FileText, Globe, Hammer, Lightbulb, MagnifyingGlass, NotePencil, Robot, TerminalWindow, Wrench, X } from "./icons.tsx"
@@ -63,7 +63,11 @@ const firstItems = (box: HTMLElement) => [...box.querySelectorAll<HTMLElement>("
 // shows at the end, as part of evie's reply; while a turn runs with none,
 // a line there says so, with a way to stop it.
 export function Reading({ conversation, readOnly = false, changes, folder }: { conversation: Opened; readOnly?: boolean; changes?: Changes; folder?: string | undefined }) {
-  const state = useSyncExternalStore(conversation.subscribe, conversation.state)
+  // Read apart from the words of the reply being written, which `Writing`
+  // reads: so this is drawn again, and its items worked out again from the
+  // events, when something else changes, and not for each frame of a reply
+  // streaming in.
+  const state = useSyncExternalStore(conversation.subscribe, useMemo(() => apartFromReply(conversation), [conversation]))
   const { events, earlier, replySoFar, turnRunning, jobs, pending, notes } = state
   const changed = useSyncExternalStore(changes?.subscribe ?? noChanges.subscribe, changes?.state ?? noChanges.state).listed?.turns
   // A question waiting is shown where it is answered, at the end, so it is
@@ -207,7 +211,7 @@ export function Reading({ conversation, readOnly = false, changes, folder }: { c
               <ShownGallery.Provider value={gallery}>
                 {items.map((item, at) => (
                   <div key={item.key} data-item={item.key} className={`flex flex-col ${at === 0 ? "" : item.turn !== items[at - 1]!.turn ? "mt-4" : "mt-2"}`}>
-                    <Drawn item={item} shown={opens} show={show} />
+                    {item.kind === "reply" && item.streaming ? <Writing conversation={conversation} /> : <Drawn item={item} shown={opens} show={show} />}
                   </div>
                 ))}
               </ShownGallery.Provider>
@@ -470,6 +474,14 @@ const Markdown = memo(function Markdown({ text, streaming = false, className }: 
 const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
   return renderMarkdown(text)
 })
+
+// The reply being written, drawn from its words as they come, a few more
+// each frame. It reads them from the conversation itself, so that nothing
+// but the reply is drawn again for them.
+function Writing({ conversation }: { conversation: Opened }) {
+  const text = useSyncExternalStore(conversation.subscribe, () => conversation.state().replySoFar)
+  return <Markdown text={text} streaming className="text-text" />
+}
 
 // Working, as the design system says it: the word, with a small spinner,
 // on a row of the work log.

@@ -266,6 +266,30 @@ test("while a turn runs, the run being worked on says what its running call is d
   expect(callsOf(writing).every(([, running]) => running === false)).toBe(true)
 })
 
+test("the words of the reply being written are its own item's alone: whatever they are, every other item and its place are the same, so the page works the rest out once while a reply streams", () => {
+  const job: Job = { id: "j1", session: "s1", kind: "shell", title: "bun test --watch", status: "running", started: 1_004_500, outputFile: "/out" }
+  // A turn that has shown a file and is writing, with a job started, a note said in the page and a message on its way.
+  const running = session(
+    event("turn_start", {}, 1_000_000),
+    event("user_message", { text: "Draw the beds" }, 1_000_000),
+    event("assistant_message", { text: "Here they are.", toolCalls: [{ id: "c1", name: "show", arguments: '{"paths":["beds.svg"]}' }] }, 1_002_000),
+    event("tool_result", { callId: "c1", name: "show", text: "Shown.", details: { files: [{ storage: "session", path: "/shown/beds.svg", type: "image/svg+xml", size: 120 }] } }, 1_003_000),
+  )
+  // A turn that has ended, with words still coming, as a page that joined late can have.
+  const ended = [...fixingTheReadme()]
+  for (const [events, more] of [
+    [running, { turnRunning: true, jobs: [job], notes: [{ key: "said1", time: 1_003_000, text: "Compacted." }], pending: [{ text: "And the paths" }] }],
+    [ended, {}],
+  ] as [StoredEvent[], Partial<View>][]) {
+    const one = transcriptOf(view(events, { ...more, replySoFar: "…" }))
+    const other = transcriptOf(view(events, { ...more, replySoFar: "The beds run north to south." }))
+    expect(one.filter((item) => item.kind === "reply" && item.streaming)).toHaveLength(1)
+    expect(other).toEqual(one.map((item) => (item.kind === "reply" && item.streaming ? { ...item, text: "The beds run north to south." } : item)))
+  }
+  // The reply being written is not always the last thing drawn: a file the turn showed goes under it.
+  expect(read(transcriptOf(view(running, { turnRunning: true, replySoFar: "…" }))).slice(-2)).toEqual(["reply 1: … (streaming)", "shown 1: beds.svg"])
+})
+
 test("a running turn that is neither writing nor carrying out a call, nor waiting for an answer, is thinking, as T3 Code says it, at its end", () => {
   const asked = session(event("turn_start", {}), event("user_message", { text: "Tell me a joke" }))
 
