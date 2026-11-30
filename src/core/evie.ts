@@ -410,11 +410,21 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
       },
       busy: (id) => sessions.get(id)?.loop.busy() ?? false,
       // Stopping is stopping: messages it had not yet read are dropped, so
-      // that it does not carry on with them by itself.
+      // that it does not carry on with them by itself, and the background
+      // jobs it started are stopped with it. Left running, one that never
+      // ends, such as a server, would keep the stop from ever finishing,
+      // since a subagent has not finished while a job of its own runs.
       stop: (id) => {
         const { loop } = child(id)
         inbox.take(id)
         loop.cancel()
+        const running = jobs.list(id).filter((job) => job.status === "running")
+        for (const job of running) jobs.stop(id, job.id, "model")
+        // Told without a turn, so that it knows if it is given more work.
+        if (running.length > 0) {
+          const which = running.map((job) => `job ${job.id} (${job.title})`).join(", ")
+          loop.tell(`You were stopped, and the background jobs you had started were stopped with you: ${which}. Start one again if it is still needed.`)
+        }
       },
       name: (id) => {
         const found = projects.subagentsOf(session).find((each) => each.id === id)
