@@ -566,8 +566,9 @@ Its sections are the selected session's:
     branch, the work not committed, "Uncommitted"; it opens the diff on the
     same, which starts from the same place. A branch that cannot be
     compared says why, as the diff does. Every changed file in the
-    project's folder is counted, with `git diff --numstat`, and files git
-    does not track as added. How the branch stands is read from the folder
+    project's folder is counted, with `git diff --numstat`, and of the
+    files git does not track, the first 300, each up to a megabyte, as
+    added. How the branch stands is read from the folder
     with git, which reaches no other computer and writes nothing, when the
     card opens, when a turn ends, when the window has the focus back and
     each minute while the page is shown.

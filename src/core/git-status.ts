@@ -1,5 +1,5 @@
 import { join } from "node:path"
-import { branchStart, DIFF_SAFE } from "./changes.ts"
+import { branchStart, DIFF_SAFE, MOST_FILES } from "./changes.ts"
 import { contentsAt } from "./diff.ts"
 import { gitIn, type GitOptions } from "./git.ts"
 import { inGit } from "./projects.ts"
@@ -24,10 +24,9 @@ import type { GitStatus, Project } from "./types.ts"
 
 // The branches offered to switch to, at most.
 const MOST_BRANCHES = 20
-// The most files git does not track that are read for their lines: as many
-// as one comparison in the diff reads (MOST_FILES in changes.ts). Each is
-// read as the diff reads it (contentsAt), which is up to a megabyte.
-const MOST_FILES = 300
+// Of the files git does not track, as many are read for their lines as one
+// comparison in the diff reads (MOST_FILES in changes.ts), each as the diff
+// reads it (contentsAt), which is up to a megabyte.
 
 // Git as one read of the status runs it: each command as git.ts runs any,
 // with the folder's settings read once between them.
