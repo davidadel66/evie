@@ -280,6 +280,44 @@ test("a session's subagents are known from those stored and from its jobs, and o
   await until(conversation, (state) => state.jobs[0]?.status === "finished")
 })
 
+test("while a subagent works and adds nothing, reading it again changes nothing: the page is not told, and the events it holds stay the objects they were", async () => {
+  const model = withSubagent(
+    [{ call: { name: "subagent", input: { description: "find the tests", task: "Find where the tests are." } } }, { text: "A subagent is looking." }, { text: "They are in test/." }],
+    [{ call: { name: "wait", input: {} } }, { text: "They are in test/, one file a module." }],
+  )
+  // How often a page of history has been asked for.
+  let reads = 0
+  const { served, connection } = await start(null, [model.plugin, subagents({ dataFolder: await folder() }), jobs()], (command) => (command.type === "read_history" && (reads += 1), false))
+  // Let go of its call however the test ends, so that the server can stop.
+  cleanups.push(async () => model.release())
+  await say(served.run, "Where are the tests?")
+  const { conversation } = hold(connection, served.run.session)
+  const parent = await until(conversation, (state) => state.opened && state.jobs.length === 1)
+  const child = openSubagent(connection, parent.jobs[0]!.subagent!, { working: () => conversation.state().jobs[0]?.status === "running", every: 5 })
+  cleanups.push(async () => child.close())
+  await until(child, (state) => state.opened && said(state).at(-1) === "Using wait")
+  // Read a few times over while it waits in its call, with nothing new.
+  const pass = async (count: number) => {
+    const from = reads
+    while (reads < from + count) await Bun.sleep(5)
+  }
+  await pass(3)
+  const waiting = child.state()
+  let told = 0
+  const unsubscribe = child.subscribe(() => (told += 1))
+  await pass(5)
+  unsubscribe()
+  expect(told).toBe(0)
+  expect(child.state()).toBe(waiting)
+
+  // What it adds is read, and what was held before is still the same objects.
+  model.release()
+  const done = await until(child, (state) => !state.turnRunning)
+  expect(said(done).at(-1)).toBe("They are in test/, one file a module.")
+  expect(done.events.length).toBeGreaterThan(waiting.events.length)
+  expect(waiting.events.filter((event, at) => done.events[at] !== event)).toHaveLength(0)
+})
+
 test("a subagent's conversation that could not read a page before carries on following it once that page is read again", async () => {
   const model = withSubagent(
     [{ call: { name: "subagent", input: { description: "find the tests", task: "Find where the tests are." } } }, { text: "A subagent is looking." }, { text: "They are in test/." }],
