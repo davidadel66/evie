@@ -7,7 +7,14 @@ import type { Attachment, EventBodies, StoredEvent, StoredEventType } from "./ty
 // is deleted for good.
 export type EventLog = {
   append<Type extends StoredEventType>(session: string, type: Type, body: EventBodies[Type]): StoredEvent
-  events(session: string): StoredEvent[]
+  // A session's events, in order: all of them, or with `after`, those
+  // numbered after it. A log is only ever added to, so one who has read it
+  // up to an event reads on from there, and has the whole of it.
+  events(session: string, after?: number): StoredEvent[]
+  // A session's latest event of any of the types given, or undefined when
+  // it has none, found through the index of events by type, without
+  // reading the rest of its log.
+  last(session: string, types: readonly [StoredEventType, ...StoredEventType[]]): StoredEvent | undefined
   // Up to `limit` of a session's events, the latest of those numbered below
   // `before`, in order, as many as fit in `bytes`, each measured as it is
   // sent, as JSON, but always at least one; and whether there are earlier
@@ -46,8 +53,11 @@ export const NOT_ACTIVITY = `(event.type IN ('settled', 'named', 'moved') OR (ev
 // latest is found in one step however long the log is. Asked for several
 // types at once, as `type IN (...) ORDER BY seq DESC LIMIT 1`, SQLite reads
 // the log back from its end until it meets one of them.
-export const latestOf = (session: string, types: readonly [string, string, ...string[]]) =>
-  `MAX(${types.map((type) => `COALESCE((SELECT MAX(latest.seq) FROM event AS latest WHERE latest.session = ${session} AND latest.type = '${type}'), 0)`).join(", ")})`
+export function latestOf(session: string, types: readonly [string, ...string[]]): string {
+  const each = types.map((type) => `COALESCE((SELECT MAX(latest.seq) FROM event AS latest WHERE latest.session = ${session} AND latest.type = '${type}'), 0)`)
+  // With one value, SQL's MAX is the other MAX, which takes a column's.
+  return each.length === 1 ? each[0]! : `MAX(${each.join(", ")})`
+}
 
 export function createEventLog(db: Database): EventLog {
   const nextSeq = db.query<{ seq: number }, [string]>(
@@ -65,6 +75,8 @@ export function createEventLog(db: Database): EventLog {
   // each time: Bun 1.4.0 refuses to read again through a statement whose
   // last reading was left part way ("bad parameter or other API misuse").
   const AFTER = "SELECT session, seq, type, body, time FROM event WHERE session = ? AND seq > ? ORDER BY seq"
+  // Read whole each time, so it is kept, where the pages' statements are not.
+  const selectAfter = db.query<EventRow, [string, number]>(AFTER)
   const lastSeq = db.query<{ seq: number }, [string]>("SELECT COALESCE(MAX(seq), 0) AS seq FROM event WHERE session = ?")
   const lastTurn = db.query<{ type: string }, [string]>(
     "SELECT type FROM event WHERE session = ? AND type IN ('turn_start', 'turn_end') ORDER BY seq DESC LIMIT 1",
@@ -98,8 +110,14 @@ export function createEventLog(db: Database): EventLog {
       return { session, seq, type, body, time } as StoredEvent
     },
 
-    events(session) {
-      return select.all(session).map(fromRow)
+    events(session, after) {
+      return (after === undefined ? select.all(session) : selectAfter.all(session, after)).map(fromRow)
+    },
+
+    last(session, types) {
+      // One statement for each set of types asked for, which the database keeps.
+      const row = db.query<EventRow, [string]>(`SELECT session, seq, type, body, time FROM event WHERE session = ?1 AND seq = ${latestOf("?1", types)}`).get(session)
+      return row ? fromRow(row) : undefined
     },
 
     page(session, before, limit, bytes) {

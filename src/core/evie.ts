@@ -9,7 +9,7 @@ import { createInbox } from "./inbox.ts"
 import { createJobs, EndNotKnown, readOutput } from "./jobs.ts"
 import { createEventLog } from "./log.ts"
 import { triggerSize } from "./compaction.ts"
-import { createLoop, currentModel, type Loop } from "./loop.ts"
+import { createLoop, type Loop } from "./loop.ts"
 import { readGitStatus } from "./git-status.ts"
 import { openOnThisComputer } from "./open-folder.ts"
 import { branchOf, createProjects, inGit, keepEvieOutOfGit, makeProject } from "./projects.ts"
@@ -244,6 +244,14 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
   const inbox = createInbox(db)
   const projects = createProjects(db, home)
 
+  // The model a session is using, as `currentModel` tells it from the
+  // session's events: the last one it was switched to, read from the log
+  // alone, without the rest of it, or the one it started with.
+  const modelOf = (session: string, startedWith: string) => {
+    const switched = log.last(session, ["model_changed"])
+    return switched?.type === "model_changed" ? switched.body.model : startedWith
+  }
+
   const listeners = new Set<(event: EvieEvent) => void>()
   const deliver = (event: EvieEvent) => {
     for (const listener of [...listeners]) {
@@ -359,8 +367,8 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
       if (open) return open
       const left = settleLeft(id)
       // It carries on with the model it was given, which its log records.
-      const parentModel = currentModel(log.events(session), sessions.get(session)!.model)
-      const opened = startLoop({ session: id, project, scope, model: currentModel(log.events(id), parentModel), canAnswer: false, parent: session })
+      const parentModel = modelOf(session, sessions.get(session)!.model)
+      const opened = startLoop({ session: id, project, scope, model: modelOf(id, parentModel), canAnswer: false, parent: session })
       carryOn(id, opened, left)
       return opened
     }
@@ -373,7 +381,7 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
       async start(input) {
         if (closed) throw new Error("evie is closing.")
         if (projects.parentOf(session) !== undefined) throw new Error("A subagent cannot start subagents of its own.")
-        const model = input.model?.trim() || currentModel(log.events(session), sessions.get(session)!.model)
+        const model = input.model?.trim() || modelOf(session, sessions.get(session)!.model)
         const id = projects.createSession(project, session, {
           ...(input.agent !== undefined && { agent: input.agent }),
           ...(input.readOnly && { readOnly: true }),
@@ -794,7 +802,7 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
   function nameByEvie(session: string, text: string): void {
     if (closed || typeof text !== "string" || projects.projectOf(session) === undefined) return
     const name = oneLine(text)
-    if (name === "" || log.events(session).some((event) => event.type === "named")) return
+    if (name === "" || log.last(session, ["named"]) !== undefined) return
     emit(log.append(session, "named", { name }))
   }
 
@@ -1125,7 +1133,7 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
     const text = await command.run(input.args, {
       session: input.session,
       project,
-      model: currentModel(log.events(input.session), startedWith),
+      model: modelOf(input.session, startedWith),
       setModel: (model) => setModel({ session: input.session, model }),
       compact: () => loop.compactNow(),
       // Read each time it is asked, since a turn can start while a command runs.
@@ -1150,7 +1158,7 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
   async function readContext(input: Commands["read_context"]["input"]): Promise<Commands["read_context"]["output"]> {
     if (input.session !== undefined) {
       const { loop, model: startedWith } = open(input.session)
-      const model = currentModel(log.events(input.session), startedWith)
+      const model = modelOf(input.session, startedWith)
       return { model, ...(await loop.measure(AbortSignal.timeout(LOOK_UP_WITHIN))) }
     }
     // A new session's: in a project whose own settings have been read since
