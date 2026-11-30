@@ -173,7 +173,8 @@ export function web(options: WebOptions): Plugin {
 
       const page = readable(body, response.url || address.href)
       const title = page.title ? `\nTitle: ${page.title}` : ""
-      return `${arrived}${title}\n\n${page.text}\n\n${note}`
+      const cut = page.linksCut ? "\n\n[Links cut: this page has more links than can be shown with where they lead, so the later ones are shown by their words alone.]" : ""
+      return `${arrived}${title}\n\n${page.text}${cut}\n\n${note}`
     },
   }
 
@@ -192,45 +193,181 @@ const fromTheWeb = (what: string) =>
 
 // ---- Turning a page into text --------------------------------------------------------
 
+// A page is whatever a site sends, and it is turned into text on the one
+// thread that serves every session, so every step here takes time in
+// proportion to the page's size, whatever the page holds. A pattern that
+// looks ahead for what closes an opener, such as `<!--[\s\S]*?-->` or
+// `<[^>]+>`, does not by itself: on a page of openers that nothing closes
+// it reads to the end of the page once for each, which on a large page is
+// minutes in which nothing else runs. So a pattern is only ever given text
+// in which what it looks for is there (replaceUpTo), and an element's
+// closing tag is looked for from where the last search stopped (elements,
+// replaceLinks). What comes out is what the patterns alone would give.
+
+// Where a pattern next matches at or after a place. The pattern has the g
+// flag, and matches or fails at each place without reading far ahead.
+function next(pattern: RegExp, text: string, from: number): RegExpExecArray | null {
+  pattern.lastIndex = from
+  return pattern.exec(text)
+}
+
+// `text.replace(pattern, replacement)`, for a pattern whose every match
+// ends with `end`, as a tag ends with ">". The pattern is given the text up
+// to the last `end` only. Nothing after that can match; and before it,
+// whatever opens a match finds an `end` to close it, or fails within a few
+// characters, so no opener is read from to the end of the page for nothing.
+function replaceUpTo(text: string, end: string, pattern: RegExp, replacement: string | ((whole: string, ...groups: string[]) => string)): string {
+  const last = text.lastIndexOf(end)
+  if (last === -1) return text
+  const cut = last + end.length
+  const within = text.slice(0, cut)
+  return (typeof replacement === "string" ? within.replace(pattern, replacement) : within.replace(pattern, replacement)) + text.slice(cut)
+}
+
+const withoutTags = (text: string) => replaceUpTo(text, ">", /<[^>]+>/g, "")
+
+// The elements `open` starts, in order, as `<name\b[^>]*>([\s\S]*?)<\/name>`
+// would match them with the i and g flags: each runs from an opening tag to
+// the first closing tag of its name after it, and the next is looked for
+// after that. `open` matches the start of the opening tag and captures the
+// name. With `wholeTag`, what is inside starts after the tag's ">"; without,
+// straight after the name. A name found to have no closing tag left is not
+// looked for again, which is what keeps this to one reading of the page.
+function* elements(text: string, open: RegExp, wholeTag: boolean): Generator<{ from: number; to: number; inside: string }> {
+  // Each name's closing tag, or null once there is none left.
+  const closers = new Map<string, RegExp | null>()
+  let from = 0
+  for (;;) {
+    const opened = next(open, text, from)
+    if (!opened) return
+    from = opened.index + 1
+    const name = opened[1]!.toLowerCase()
+    let closer = closers.get(name)
+    if (closer === null) continue
+    if (closer === undefined) closers.set(name, (closer = new RegExp(`</${name}>`, "gi")))
+    let inside = opened.index + opened[0].length
+    if (wholeTag) {
+      inside = text.indexOf(">", inside) + 1
+      // No ">" after this tag, so none after any later one.
+      if (inside === 0) return
+    }
+    const closed = next(closer, text, inside)
+    if (!closed) {
+      closers.set(name, null)
+      continue
+    }
+    from = closed.index + closed[0].length
+    yield { from: opened.index, to: from, inside: text.slice(inside, closed.index) }
+  }
+}
+
+// The text with each of those elements replaced by what `replace` makes of its inside.
+function replaceElements(text: string, open: RegExp, wholeTag: boolean, replace: (inside: string) => string): string {
+  const pieces: string[] = []
+  let at = 0
+  for (const element of elements(text, open, wholeTag)) {
+    pieces.push(text.slice(at, element.from), replace(element.inside))
+    at = element.to
+  }
+  pieces.push(text.slice(at))
+  return pieces.join("")
+}
+
+// The text with each link replaced by what `replace` makes of its address
+// and its inside, as
+// `<a\b[^>]*?href\s*=\s*["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>` would match
+// them with the i and g flags: the address is the first `href="` before the
+// tag's first ">", up to the next quote of either kind; the inside starts
+// after the next ">" and ends at the next closing tag. When one of those is
+// missing for one link it is missing for every later one too, since each is
+// looked for further on, so the first link that cannot be finished is the
+// end of the links.
+function replaceLinks(text: string, replace: (href: string, inside: string) => string): string {
+  const pieces: string[] = []
+  let at = 0
+  let from = 0
+  // The next ">" and the next `href="` are each looked for again only once
+  // the place has passed the one found, so a run of tags that share one
+  // does not read up to it once each.
+  let tagEnd = -1
+  let address: RegExpExecArray | undefined
+  const [open, addressed, quoted, close] = [/<a\b/gi, /href\s*=\s*["']/gi, /["']/g, /<\/a>/gi]
+  for (;;) {
+    const opened = next(open, text, from)
+    if (!opened) break
+    from = opened.index + 2
+    if (tagEnd < from) tagEnd = text.indexOf(">", from)
+    if (tagEnd === -1) tagEnd = Infinity
+    if (address === undefined || address.index < from) address = next(addressed, text, from) ?? undefined
+    if (address === undefined) break
+    // The address belongs to a later tag: this one, such as `<a name="top">`, is no link.
+    if (address.index > tagEnd) continue
+    const href = address.index + address[0].length
+    const quote = next(quoted, text, href)
+    const inside = quote ? text.indexOf(">", quote.index + 1) + 1 : 0
+    const closed = inside > 0 ? next(close, text, inside) : null
+    if (!quote || !closed) break
+    pieces.push(text.slice(at, opened.index), replace(text.slice(href, quote.index), text.slice(inside, closed.index)))
+    at = from = closed.index + closed[0].length
+  }
+  pieces.push(text.slice(at))
+  return pieces.join("")
+}
+
 // Reduces a page to what a person would read: its title and its text, with
-// headings, list items and links kept recognisable.
-function readable(html: string, base: string): { title: string; text: string } {
-  const title = plain(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? "")
+// headings, list items and links kept recognisable. `linksCut` says that
+// some links are shown without where they lead.
+function readable(page: string, base: string): { title: string; text: string; linksCut: boolean } {
+  // A page's own zero characters are dropped, as a browser drops them: a
+  // block of code is held below under a number between two of them, and a
+  // page that wrote the same could have every block put in many times over.
+  const html = page.replaceAll("\u0000", "")
+  const title = plain(elements(html, /<(title)/gi, true).next().value?.inside ?? "")
 
   // A block of code is lifted out first and put back at the end, so that its
   // spacing and line breaks, which matter, are left exactly as written.
   const codeBlocks: string[] = []
   const hold = (block: string) => `\n\n\u0000${codeBlocks.push(block) - 1}\u0000\n\n`
 
-  let text = html
-    .replace(/<!--[\s\S]*?-->/g, "")
-    // Parts that are never read: scripts, styling, and what sits in the head.
-    .replace(/<(script|style|noscript|svg|head|template|iframe)\b[\s\S]*?<\/\1>/gi, "")
-    .replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, (_whole, inner: string) => {
-      const language = /class\s*=\s*["'][^"']*\blanguage-([\w+#-]+)/i.exec(inner)?.[1] ?? ""
-      const code = decode(inner.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "")).replace(/^\n+|\s+$/g, "")
-      return hold(`\`\`\`${language}\n${code}\n\`\`\``)
-    })
-    // A word or two of code inside a sentence is marked, so a command can be told from prose.
-    .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_whole, inner: string) => {
-      const code = inner.replace(/<[^>]+>/g, "").trim()
-      return code === "" ? "" : `\`${code}\``
-    })
-    // A link is shown as its words followed by where it goes.
-    .replace(/<a\b[^>]*?href\s*=\s*["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi, (_whole, href: string, inner: string) => {
-      const words = inner.replace(/<[^>]+>/g, "").trim()
-      if (words === "") return ""
-      if (href.startsWith("#") || /^(javascript|mailto|tel):/i.test(href)) return words
-      const target = absolute(href, base)
-      return target === undefined || target === words ? words : `${words} (${target})`
-    })
-    .replace(/<h([1-6])\b[^>]*>/gi, (_whole, level: string) => `\n\n${"#".repeat(Number(level))} `)
-    .replace(/<li\b[^>]*>/gi, "\n- ")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(td|th)>/gi, " ")
-    // The start or end of a block is a break between paragraphs.
-    .replace(/<\/?(p|div|section|article|header|footer|nav|main|aside|ul|ol|table|tr|blockquote|pre|h[1-6]|form)\b[^>]*>/gi, "\n\n")
-    .replace(/<[^>]+>/g, "")
+  let text = replaceUpTo(html, "-->", /<!--[\s\S]*?-->/g, "")
+  // Parts that are never read: scripts, styling, and what sits in the head.
+  text = replaceElements(text, /<(script|style|noscript|svg|head|template|iframe)\b/gi, false, () => "")
+  text = replaceElements(text, /<(pre)\b/gi, true, (inner) => {
+    const language = /class\s*=\s*["'][^"']*\blanguage-([\w+#-]+)/i.exec(inner)?.[1] ?? ""
+    const code = decode(withoutTags(inner.replace(/<br\s*\/?>/gi, "\n"))).replace(/^\n+/, "").trimEnd()
+    return hold(`\`\`\`${language}\n${code}\n\`\`\``)
+  })
+  // A word or two of code inside a sentence is marked, so a command can be told from prose.
+  text = replaceElements(text, /<(code)\b/gi, true, (inner) => {
+    const code = withoutTags(inner).trim()
+    return code === "" ? "" : `\`${code}\``
+  })
+  // A link is shown as its words followed by where it goes. Where the links
+  // go is shown until it comes to as much as a whole page may hold, and
+  // after that a link is its words alone: each address is as long as the
+  // page's own, so a page of short links read from a long address would
+  // otherwise come out many times the size it went in.
+  let addresses = 0
+  let linksCut = false
+  text = replaceLinks(text, (href, inner) => {
+    const words = withoutTags(inner).trim()
+    if (words === "") return ""
+    if (href.startsWith("#") || /^(javascript|mailto|tel):/i.test(href)) return words
+    if (addresses > MOST_CHARACTERS) {
+      linksCut = true
+      return words
+    }
+    const target = absolute(href, base)
+    if (target === undefined || target === words) return words
+    addresses += target.length
+    return `${words} (${target})`
+  })
+  text = replaceUpTo(text, ">", /<h([1-6])\b[^>]*>/gi, (_whole, level) => `\n\n${"#".repeat(Number(level))} `)
+  text = replaceUpTo(text, ">", /<li\b[^>]*>/gi, "\n- ")
+  text = text.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(td|th)>/gi, " ")
+  // The start or end of a block is a break between paragraphs.
+  text = replaceUpTo(text, ">", /<\/?(p|div|section|article|header|footer|nav|main|aside|ul|ol|table|tr|blockquote|pre|h[1-6]|form)\b[^>]*>/gi, "\n\n")
+  text = withoutTags(text)
 
   text = decode(text)
     .split("\n")
@@ -240,7 +377,7 @@ function readable(html: string, base: string): { title: string; text: string } {
     .trim()
     // The blocks of code go back in, untouched.
     .replace(/\u0000(\d+)\u0000/g, (_whole, index: string) => codeBlocks[Number(index)] ?? "")
-  return { title, text }
+  return { title, text, linksCut }
 }
 
 function absolute(href: string, base: string): string | undefined {
@@ -252,7 +389,7 @@ function absolute(href: string, base: string): string | undefined {
 }
 
 // Text with any markup removed and its character codes turned back into characters.
-const plain = (text: string) => decode(text.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim()
+const plain = (text: string) => decode(withoutTags(text)).replace(/\s+/g, " ").trim()
 
 const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", mdash: "—", ndash: "–", hellip: "…", copy: "©" }
 
