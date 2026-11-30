@@ -191,6 +191,24 @@ test("each tool result is examined once, for its short form and whether it faile
   expect(reads).toBe(2)
 })
 
+test("each call's input is read once, however many calls the conversation holds and however often it is drawn again", () => {
+  // More calls than any count of them kept would hold.
+  const asked = Array.from({ length: 2500 }, (_, at) => ({ id: `c${at}`, name: "read", arguments: `{"path":"src/file${at}.ts"}` }))
+  const events = session(event("turn_start", {}), event("user_message", { text: "Read them all" }), event("assistant_message", { text: "", toolCalls: asked }))
+  // What was read from each call's input, which is the same object for as long as it is not read again.
+  const read = (from: StoredEvent[]) => transcriptOf(view(from, { turnRunning: true })).flatMap((item) => (item.kind === "steps" ? item.calls.map((call) => call.fields) : []))
+
+  const first = read(events)
+  expect(first).toHaveLength(2500)
+  expect([first[0], first.at(-1)]).toEqual([{ path: "src/file0.ts" }, { path: "src/file2499.ts" }])
+  const again = read(events)
+  expect(again.filter((fields, at) => fields !== first[at])).toHaveLength(0)
+  // The same calls read again, as a new page from the server, are read again.
+  const reread = read(session(...events.map((each): Made => [each.type, structuredClone(each.body), each.time])))
+  expect(reread).toEqual(first)
+  expect(reread.filter((fields, at) => fields === first[at])).toHaveLength(0)
+})
+
 test("a run of one call says that call's sentence, a run of several counts them by kind, and a path is from the project's folder when the page knows it", () => {
   const events = session(
     event("turn_start", {}),
