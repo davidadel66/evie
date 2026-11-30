@@ -2,7 +2,7 @@ import { statSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 import type { CheckedToolCall } from "../../core/types.ts"
-import { patchFiles } from "../files/paths.ts"
+import { patchFiles } from "../files/patch.ts"
 import { followLinks } from "../guard.ts"
 import { cdTarget, isReadOnly, leavesForHome, partsOf, placesIn, plainWords, startOf } from "./shell.ts"
 

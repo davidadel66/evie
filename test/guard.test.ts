@@ -195,6 +195,23 @@ test("the file tools refuse the private folders too", async () => {
   expect(await call("read", { path: "src/app.ts" })).toBe("reached the tool")
 })
 
+test("a patch is judged by the files the patch tool would change, however its lines are written", async () => {
+  const made = await toolProject([standIns, guard({ dataFolder: "/somewhere/else/evie-data" })])
+  stop = made.run.stop
+  const patch = (...lines: string[]) => made.call("patch", { patchText: ["*** Begin Patch", ...lines, "*** End Patch"].join("\n") })
+  const up = "../".repeat(40)
+
+  // For the patch tool a line ends only at a line feed, so what follows a
+  // line separator or a lone carriage return is still part of the path.
+  for (const mark of ["\u2028", "\u2029", "\r"]) {
+    expect(await patch(`*** Delete File: notes.txt${mark}/${up}somewhere/else/evie-data/.env`)).toStartWith("Blocked by the guard:")
+  }
+  // And it takes any space off the start of a line, a non-breaking one included.
+  expect(await patch("*** Delete File: notes.txt", "\u00a0*** Delete File: /somewhere/else/evie-data/.env")).toStartWith("Blocked by the guard:")
+  expect(await patch("*** Add File: notes.txt", "+x", "\u3000*** Update File: other.txt", "\u00a0*** Move to: /somewhere/else/evie-data/x", "@@", "-a", "+b")).toStartWith("Blocked by the guard:")
+  expect(await patch("*** Delete File: notes.txt")).toBe("reached the tool")
+})
+
 test("a shell command given a private folder to run in is refused", async () => {
   const { call } = await project()
 

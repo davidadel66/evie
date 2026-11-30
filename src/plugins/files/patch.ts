@@ -94,8 +94,38 @@ const UPDATE = "*** Update File: "
 const MOVE = "*** Move to: "
 const END_OF_FILE = "*** End of File"
 
+// The lines of a patch. A line ends at a line feed, with or without a
+// carriage return before it, and at nothing else.
+const linesOf = (text: string) => text.trim().split(/\r?\n/)
+
+// What a path may not have in it: a control character, which a line break
+// or a tab is, or a line or paragraph separator. A path is plain text on one
+// line, and nobody reading "notes.txt", a line break and "/../keys" would
+// take it for the one path it is.
+const NOT_PLAIN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g
+
+// The files a patch names, for whatever judges or keeps them before the tool
+// runs: the guard, the permissions plugin, undo and sync. This is the tool's
+// own reading of the patch, so the files they are told are the files the
+// tool will change, however the patch's lines are written.
+//
+// A patch the tool refuses changes nothing. For one, the files are those its
+// lines appear to name, each line read as the tool reads a line, so that a
+// patch with a slip in it is still judged by the files it was meant for.
+export function patchFiles(patchText: string): string[] {
+  const parsed = parsePatch(patchText)
+  if (!("failure" in parsed)) return namedIn(parsed.hunks)
+  return linesOf(patchText).flatMap((raw) => {
+    const line = raw.trim()
+    const marker = [ADD, DELETE, UPDATE, MOVE].find((each) => line.startsWith(each))
+    return marker === undefined ? [] : [line.slice(marker.length)]
+  })
+}
+
+const namedIn = (hunks: Hunk[]) => hunks.flatMap((hunk) => (hunk.kind === "update" && hunk.moveTo !== undefined ? [hunk.path, hunk.moveTo] : [hunk.path]))
+
 function parsePatch(text: string): { hunks: Hunk[] } | { failure: string } {
-  let lines = text.trim().split(/\r?\n/)
+  let lines = linesOf(text)
   // A model sometimes wraps the patch the way a shell would be handed it.
   if (/^<<\s*['"]?EOF['"]?$/.test(lines[0] ?? "") && lines.length >= 4 && lines.at(-1)!.trim().endsWith("EOF")) {
     lines = lines.slice(1, -1)
@@ -179,6 +209,11 @@ function parsePatch(text: string): { hunks: Hunk[] } | { failure: string } {
   }
 
   if (hunks.length === 0) return { failure: "The patch is not valid: it changes nothing." }
+  const odd = namedIn(hunks).find((path) => path.search(NOT_PLAIN) !== -1)
+  if (odd !== undefined) {
+    const shown = odd.replace(NOT_PLAIN, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`)
+    return { failure: `The patch is not valid: the path "${shown}" has a line break or another control character in it. Give each path as plain text on one line.` }
+  }
   return { hunks }
 }
 

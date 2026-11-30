@@ -517,6 +517,23 @@ test("a patch whose file lines are indented is judged like any other", async () 
   expect([...manual.ran, ...readOnly.ran]).toEqual([])
 })
 
+test("a patch is judged by the files the patch tool would change, however its lines are written", async () => {
+  const { attempt, asked, ran } = await start({ rules: [{ action: "edit", match: "src/*", effect: "allow" }] })
+  const patch = (...lines: string[]): ScriptedCall => ({ name: "patch", input: { patchText: ["*** Begin Patch", ...lines, "*** End Patch"].join("\n") } })
+
+  // The patch tool takes any space off the start of a line, a non-breaking one included.
+  await attempt(patch("*** Add File: src/new.ts", "+x", "\u00a0*** Delete File: /somewhere/else/hosts"), NO)
+  expect(asked.at(-1)?.text).toBe("Let evie change /somewhere/else/hosts, which is outside the project?")
+  // For it a line ends only at a line feed, so what follows a line
+  // separator or a lone carriage return is still part of the path.
+  for (const mark of ["\u2028", "\r"]) {
+    await attempt(patch(`*** Delete File: src/a.ts${mark}/${"../".repeat(40)}somewhere/else/hosts`), NO)
+    expect(asked.at(-1)?.text).toBe("Let evie change /somewhere/else/hosts, which is outside the project?")
+  }
+  expect(asked).toHaveLength(3)
+  expect(ran).toEqual([])
+})
+
 test("an always answer never allows more than its words say", async () => {
   const { attempt, asked } = await start()
 

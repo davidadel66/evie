@@ -3,6 +3,7 @@ import { existsSync, lstatSync, realpathSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { dataFolder } from "../core/evie.ts"
 import type { CheckedToolCall, Plugin } from "../core/types.ts"
+import { patchFiles } from "./files/patch.ts"
 import { ownShownFolder } from "./show/files.ts"
 import { runsInput, withoutHeredocs } from "./permissions/shell.ts"
 
@@ -174,13 +175,8 @@ function filesNamed(call: CheckedToolCall): string[] {
   if (typeof call.input.path === "string") paths.push(call.input.path)
   // The show tool names its files in a list.
   if (Array.isArray(call.input.paths)) paths.push(...call.input.paths.filter((path): path is string => typeof path === "string"))
-  // A patch names its files inside its text.
-  if (typeof call.input.patchText === "string") {
-    // The patch tool reads each line with the space around it taken off.
-    for (const match of call.input.patchText.matchAll(/^[ \t]*\*\*\* (?:Add File|Update File|Delete File|Move to):[ \t]*(.+?)[ \t]*$/gm)) {
-      paths.push(match[1]!)
-    }
-  }
+  // A patch names its files inside its text, which the patch tool reads.
+  if (typeof call.input.patchText === "string") paths.push(...patchFiles(call.input.patchText))
   return paths
 }
 

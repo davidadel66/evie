@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { dataFolder } from "../core/evie.ts"
 import { gitEnv } from "../core/git.ts"
 import type { CheckedToolCall, Plugin, Project } from "../core/types.ts"
-import { patchFiles } from "./files/paths.ts"
+import { patchFiles } from "./files/patch.ts"
 
 // The built-in sync plugin. It backs up a project's `.evie/` folder, where
 // Evie keeps what it adds to the project, for a project whose own settings

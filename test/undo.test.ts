@@ -54,6 +54,18 @@ test("a file the turn created is removed, and a file it deleted comes back", asy
   expect(await file("old.md")).toBe("keep me\n")
 })
 
+test("every file a patch changed is put back, however the patch's lines were written", async () => {
+  // The patch tool takes any space off the start of a line, a non-breaking one included.
+  const { run, file, undoIt } = await start(turn(patch("*** Delete File: a.md\n\u00a0*** Delete File: b.md")), { "a.md": "a\n", "b.md": "b\n" })
+
+  await say(run, "tidy up")
+  expect(await file("a.md")).toBeUndefined()
+  expect(await file("b.md")).toBeUndefined()
+
+  expect(await undoIt()).toBe("Put back: a.md, b.md.")
+  expect(await file("b.md")).toBe("b\n")
+})
+
 test("undo can be repeated to go back a turn at a time, until there is nothing left", async () => {
   const { run, file, undoIt } = await start([...turn(edit("a.md", "1", "2")), { text: ["Just talking."] }, ...turn(edit("a.md", "2", "3"), write("b.md", "b\n"))], { "a.md": "1\n" })
 
