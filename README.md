@@ -1321,6 +1321,9 @@ Rules go in `evie.json`, and are looked at before the mode:
   - For `shell` it is the command, and `*` stands for anything. A pattern
     that ends in a space and `*`, such as `git push *`, covers `git push`
     by itself and with anything after it.
+- `"exact": true` on a `shell` rule makes `match` one command and not a
+  pattern: the rule covers that command alone, and a `*` in it is only a
+  `*`. An "Always" answer for exactly one command is saved this way.
 
 A command line is judged one command at a time, so `git status && git push`
 is asked about for the push, and so is a command run inside another, as in

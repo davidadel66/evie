@@ -488,6 +488,24 @@ test("an always answer is written to the global settings file, and is there when
   expect(dirname(first.folder)).toBeDefined()
 })
 
+test("an always answer for exactly one command is written to the settings file as exact, and is still exact when Evie starts again", async () => {
+  const first = await withSettings({ permissions: { mode: "manual" } })
+  await first.attempt(shell("./clean.sh build/*"), always)
+
+  expect((await first.globalFile()).permissions.projects).toEqual({ [first.folder]: [{ action: "shell", match: "./clean.sh build/*", effect: "allow", exact: true }] })
+
+  // Started again on the same settings, in the same project, with nobody to ask.
+  const settings = await loadSettingsFiles({ env: { EVIE_HOME: first.home } })
+  const tools = standIns()
+  const script: ScriptedReply[] = [{ text: [], calls: [shell("./clean.sh build/*")] }, { text: ["ok"] }, { text: [], calls: [shell("./clean.sh build/ src docs")] }, { text: ["ok"] }]
+  const again = await startEvie([scriptedProvider(script).plugin, tools.plugin, ...settings.plugins], { home: first.home, projectFolder: first.folder, projectSettings: settings.projectSettings })
+  cleanups.push(again.stop)
+  await say(again, "go")
+  await say(again, "go")
+  expect(tools.ran).toEqual(["shell ./clean.sh build/*"])
+  expect(stored(again.events).findLast((event) => event.type === "tool_result")!.body.text).toStartWith("Not done: this needs the owner's say-so")
+})
+
 test("permissions settings that make no sense stop Evie at start, and say what is wrong", async () => {
   const load = async (value: unknown) => {
     const home = await realpath(await mkdtemp(join(tmpdir(), "evie-home-")))
@@ -499,6 +517,7 @@ test("permissions settings that make no sense stop Evie at start, and say what i
   await expect(load({ mode: "yolo" })).rejects.toThrow('"permissions" has a "mode" that is not one of: read-only, manual, auto.')
   await expect(load({ rules: [{ action: "shell", effect: "maybe" }] })).rejects.toThrow('"permissions" has "rules" that are not a list of rules.')
   await expect(load({ projects: { "/some/project": "all" } })).rejects.toThrow('"permissions" has "projects" that do not give a list of rules')
+  await expect(load({ rules: [{ action: "shell", match: "ls", effect: "allow", exact: "yes" }] })).rejects.toThrow('"permissions" has "rules" that are not a list of rules.')
 })
 
 // ---- Found in review --------------------------------------------------------------------------
@@ -556,6 +575,55 @@ test("an always answer never allows more than its words say", async () => {
   await ruled.attempt(shell("make build"))
   await ruled.attempt(shell("makepkg"), NO)
   expect(ruled.asked).toHaveLength(1)
+})
+
+test("an always answer for exactly one command allows that command and no other, whatever is in it", async () => {
+  const saved: Rule[] = []
+  const { attempt, asked, ran } = await start({ remember: (_project, rules) => void saved.push(...rules) })
+
+  // A `*` in the command is a `*`, not anything at all.
+  expect(await attempt(shell("./clean.sh build/*"), always)).toBe("done")
+  expect(asked.at(-1)?.choices[1]).toBe('Always in this project: allow exactly the command "./clean.sh build/*"')
+  expect(await attempt(shell("./clean.sh build/*"))).toBe("done")
+  expect(asked).toHaveLength(1)
+  for (const command of ["./clean.sh build/ src docs", "./clean.sh build/x", "./clean.sh build/* src", "./clean.sh build/"]) {
+    expect(`${command} => ${await attempt(shell(command), NO)}`).toStartWith(`${command} => The owner said no to this.`)
+  }
+  expect(asked).toHaveLength(5)
+
+  // Nor does a command that ends in a `*` cover the same command with anything after it.
+  expect(await attempt(shell("./count.sh *"), always)).toBe("done")
+  expect(await attempt(shell("./count.sh *"))).toBe("done")
+  for (const command of ["./count.sh", "./count.sh src docs"]) expect(await attempt(shell(command), NO)).toStartWith("The owner said no to this.")
+  expect(asked).toHaveLength(8)
+
+  expect(saved).toEqual([
+    { action: "shell", match: "./clean.sh build/*", effect: "allow", exact: true },
+    { action: "shell", match: "./count.sh *", effect: "allow", exact: true },
+  ])
+  expect(ran).toEqual(["shell ./clean.sh build/*", "shell ./clean.sh build/*", "shell ./count.sh *", "shell ./count.sh *"])
+})
+
+test("a rule for a command is a pattern unless it says it is exact, so rules written or saved before still work", async () => {
+  const { attempt, asked, ran, folder } = await start({
+    rules: [
+      { action: "shell", match: "./clean.sh build/*", effect: "allow" },
+      { action: "shell", match: "git push origin main", effect: "deny", exact: true },
+    ],
+  })
+
+  for (const command of ["./clean.sh build/*", "./clean.sh build/cache", "./clean.sh build/ src docs"]) expect(await attempt(shell(command))).toBe("done")
+  // An exact rule that denies holds for the command written another way, and for no other command.
+  expect(await attempt(shell("git push origin main"))).toStartWith("Not allowed: one of the owner's rules denies this.")
+  expect(await attempt(shell("FOO=1 git -C . push origin main"))).toStartWith("Not allowed: one of the owner's rules denies this.")
+  expect(await attempt(shell("git push origin main --tags"), NO)).toStartWith("The owner said no to this.")
+  expect(asked).toHaveLength(1)
+  expect(ran).toHaveLength(3)
+
+  const exact: Rule = { action: "shell", match: "cat /etc/hosts", effect: "allow", exact: true }
+  const [act] = actsOf({ id: "1", name: "shell", input: { command: "cat /etc/hosts" } }, folder)
+  expect(effectFor(act!, [exact], "manual", folder)).toBe("allow")
+  expect(effectFor(act!, [{ ...exact, match: "cat /etc/*" }], "manual", folder)).toBe("ask")
 })
 
 test("a command that names a place outside the project is treated as reaching outside it", async () => {

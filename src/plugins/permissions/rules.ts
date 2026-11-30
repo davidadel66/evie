@@ -36,7 +36,11 @@ export type Mode = (typeof MODES)[number]
 // For shell the pattern is the command, and `*` stands for anything. A
 // pattern ending in a space and `*`, such as `git push *`, covers the
 // command by itself and with anything after it, but not `git pushx`.
-export type Rule = { action: string; match?: string; effect: Effect }
+//
+// `exact` marks a shell rule whose `match` is one command and not a
+// pattern: it covers that command alone, and a `*` in it is only a `*`. An
+// "always" answer for exactly one command is kept this way.
+export type Rule = { action: string; match?: string; effect: Effect; exact?: boolean }
 
 // One thing a tool call does, in the terms the rules use. A call can do
 // several: a patch changes several files, and a command line can hold
@@ -248,8 +252,9 @@ function pathMatches(pattern: string, target: string, folder: string | null): bo
   )
 }
 
-function commandMatches(pattern: string, command: string): boolean {
+function commandMatches(pattern: string, command: string, exact?: boolean): boolean {
   const tidy = pattern.trim()
+  if (exact) return tidy === command.trim()
   const open = tidy.endsWith(" *")
   const body = (open ? tidy.slice(0, -2) : tidy).split("*").map(escaped).join("[\\s\\S]*")
   return new RegExp(`^${body}${open ? "(\\s[\\s\\S]*)?" : ""}$`).test(command.trim())
@@ -259,7 +264,7 @@ function matches(rule: Rule, act: Act, folder: string | null): boolean {
   if (rule.action !== "*" && rule.action !== act.action) return false
   if (rule.match === undefined) return true
   if (act.kind === "path") return pathMatches(rule.match, act.target, folder)
-  return commandMatches(rule.match, act.target)
+  return commandMatches(rule.match, act.target, rule.exact)
 }
 
 // What happens to an act that no rule covers.
@@ -300,7 +305,7 @@ export function effectFor(act: Act, rules: readonly Rule[], mode: Mode, folder: 
     // A rule that denies a command is held against its plain form too, so
     // `git -C . push` does not get past a rule for `git push`.
     const plain = plainOf(act.target)
-    if (denies.some((rule) => rule.action === "shell" && rule.match !== undefined && commandMatches(rule.match, plain))) return "deny"
+    if (denies.some((rule) => rule.action === "shell" && rule.match !== undefined && commandMatches(rule.match, plain, rule.exact))) return "deny"
     // A rule that denies reading or changing a file also stops a command
     // that names that file, so `cat .env` does not get past a rule for `.env`.
     const fileRules = denies.filter((rule) => (rule.action === "read" || rule.action === "edit") && rule.match !== undefined)
@@ -346,7 +351,7 @@ export function alwaysRule(act: Act, folder: string | null, mode: Mode): { rule:
   if (act.kind === "command") {
     // Outside the project only a rule for exactly the command allows it.
     const start = act.inside === false ? undefined : startOf(act.target)
-    if (start === undefined) return { rule: { action: "shell", match: act.target, effect: "allow" }, label: `exactly the command "${act.target}"` }
+    if (start === undefined) return { rule: { action: "shell", match: act.target, effect: "allow", exact: true }, label: `exactly the command "${act.target}"` }
     return { rule: { action: "shell", match: `${start} *`, effect: "allow" }, label: `commands that start with "${start}"` }
   }
   const label = act.action === "web" ? "using the web" : act.action === "subagent" ? "starting subagents" : act.action === "subagent_send" ? "giving subagents more work" : `the tool ${act.action}`
