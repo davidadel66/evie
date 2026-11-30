@@ -18,6 +18,11 @@ import { cn } from "./lib/utils.ts"
 
 export type ModelDimensions = { x: number; y: number; z: number }
 
+// How many more times at most the model is drawn after the last change its
+// controls told of. A turn has come to rest long before, and the drawing
+// has stopped with it; this only ends one that never quite would.
+const AT_MOST = 1000
+
 export function ModelView({
   url,
   type,
@@ -33,13 +38,17 @@ export function ModelView({
 }) {
   const container = useRef<HTMLDivElement>(null)
   const resetRef = useRef<(() => void) | undefined>(undefined)
+  const redrawRef = useRef<(() => void) | undefined>(undefined)
   const [zoomArmed, setZoomArmed] = useState(full)
   const zoomArmedRef = useRef(full)
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
   const [errorText, setErrorText] = useState<string>()
 
+  // Drawn again as the wheel is given to it or taken back, which is when
+  // the controls are told whether they may zoom.
   useEffect(() => {
     zoomArmedRef.current = full || zoomArmed
+    redrawRef.current?.()
   }, [full, zoomArmed])
 
   // Disarm wheel-zoom when clicking outside the viewer in the conversation.
@@ -115,14 +124,46 @@ export function ModelView({
     const onWheelCapture = () => syncZoom()
     renderer.domElement.addEventListener("wheel", onWheelCapture, { capture: true, passive: true })
 
+    // Drawn when something has changed, and not at every frame for as long
+    // as it is on the page: when it is turned or zoomed, which the controls
+    // tell of, when the model has loaded, and when the viewer changes size.
+    // A turn carries on after the pointer lets go, each drawing moving it
+    // on by a little less, so it is drawn again until a drawing leaves the
+    // camera exactly where it was: it then rests where it would have come
+    // to rest drawn at every frame. Out of sight, it is not drawn, and is
+    // once it is in sight again.
     let frame = 0
-    const animate = () => {
-      frame = requestAnimationFrame(animate)
+    let left = 0
+    let inSight = true
+    const was = { place: new THREE.Vector3(), turn: new THREE.Quaternion() }
+    const draw = () => {
+      frame = 0
       controls.enableZoom = full || zoomArmedRef.current
+      was.place.copy(camera.position)
+      was.turn.copy(camera.quaternion)
       controls.update()
       renderer.render(scene, camera)
+      const moved = !camera.position.equals(was.place) || !camera.quaternion.equals(was.turn)
+      if (moved && left > 0) {
+        left -= 1
+        ask()
+      }
     }
-    animate()
+    const ask = () => {
+      if (inSight) frame ||= requestAnimationFrame(draw)
+    }
+    const redraw = () => {
+      left = AT_MOST
+      ask()
+    }
+    controls.addEventListener("change", redraw)
+    redrawRef.current = redraw
+    redraw()
+    const sight = new IntersectionObserver((seen) => {
+      inSight = seen.at(-1)?.isIntersecting ?? true
+      if (inSight) redraw()
+    })
+    sight.observe(host)
 
     const resize = new ResizeObserver(() => {
       const w = host.clientWidth
@@ -131,6 +172,7 @@ export function ModelView({
       camera.aspect = w / h
       camera.updateProjectionMatrix()
       renderer.setSize(w, h)
+      redraw()
     })
     resize.observe(host)
 
@@ -166,6 +208,7 @@ export function ModelView({
         initialTarget = new THREE.Vector3(0, 0, 0)
         initialPos = new THREE.Vector3(dist * 0.65, dist * 0.45, dist * 0.75)
         resetCamera()
+        redraw()
         setStatus("ready")
       } catch (cause) {
         if (cancelled) return
@@ -177,7 +220,9 @@ export function ModelView({
     return () => {
       cancelled = true
       resetRef.current = undefined
+      redrawRef.current = undefined
       cancelAnimationFrame(frame)
+      sight.disconnect()
       resize.disconnect()
       renderer.domElement.removeEventListener("wheel", onWheelCapture, { capture: true })
       controls.dispose()
