@@ -5,7 +5,7 @@ import { dataFolder } from "../core/evie.ts"
 import type { CheckedToolCall, Plugin } from "../core/types.ts"
 import { patchFiles } from "./files/patch.ts"
 import { ownShownFolder } from "./show/files.ts"
-import { runsInput, withoutHeredocs } from "./permissions/shell.ts"
+import { partsOf, placesIn, runsInput, withoutHeredocs } from "./permissions/shell.ts"
 
 // The built-in guard. It stops the most clearly destructive commands before
 // they run, and keeps the tools out of a few private folders.
@@ -105,14 +105,16 @@ const RULES: { matches: RegExp; reason: string }[] = [
 
 function shellReason(call: CheckedToolCall, privateFolders: string[], projectFolder: string, skillsIn?: string): string | undefined {
   // The text of a heredoc is data, unless a shell or an interpreter reads it as commands.
-  const command = withoutHeredocs(typeof call.input.command === "string" ? call.input.command : "", runsInput)
+  const whole = typeof call.input.command === "string" ? call.input.command : ""
+  const command = withoutHeredocs(whole, runsInput)
   const home = homedir()
 
   for (const rule of RULES) if (rule.matches.test(command)) return rule.reason
   if (deletesBroadly(command, home)) return "this deletes far more than a folder inside the project."
 
   // A private folder, written the ways a shell command would write it.
-  const spelled = command.replaceAll("${HOME}", home).replaceAll("$HOME", home).replace(/(^|[\s"'=:(])~(?=\/|\s|$)/g, `$1${home}`)
+  const atHome = (text: string) => text.replaceAll("${HOME}", home).replaceAll("$HOME", home)
+  const spelled = atHome(command).replace(/(^|[\s"'=:(])~(?=\/|\s|$)/g, `$1${home}`)
   // Words that name a file in the owner's skills are set aside before the
   // private folders are looked for, so that a skill's script can be run.
   // Each must be a plain full path that really is inside the skills folder.
@@ -121,21 +123,32 @@ function shellReason(call: CheckedToolCall, privateFolders: string[], projectFol
   // inside the skills folder it could reach the rest of the data folder, or
   // change a skill without the question that writing one always brings.
   const onlyRunsOrReads = !/[<>]|(^|[\s;&|(])(cd|pushd|ln|cp|mv|rm|tee|dd|install|touch|mkdir|rmdir|chmod|chown|sed|perl|awk|truncate|rsync|tar|unzip)(\s|$)/.test(command)
-  const checked =
-    skillsIn === undefined || !onlyRunsOrReads
-      ? spelled
-      : spelled
-          .split(/(\s+)/)
-          .map((word) => {
-            const path = word.replace(/^["']|["']$/g, "")
-            return /^\/[\w./@+-]+$/.test(path) && isSkill(skillsIn, path) ? "" : word
-          })
-          .join("")
+  const ownSkill = (path: string) => skillsIn !== undefined && onlyRunsOrReads && /^\/[\w./@+-]+$/.test(path) && isSkill(skillsIn, path)
+  const checked = spelled
+    .split(/(\s+)/)
+    .map((word) => (ownSkill(word.replace(/^["']|["']$/g, "")) ? "" : word))
+    .join("")
   for (const folder of privateFolders) {
     if (checked.includes(folder)) return `${folder} is a private folder.`
   }
   if (typeof call.input.workdir === "string" && insidePrivate(call.input.workdir, privateFolders, projectFolder)) {
     return `${call.input.workdir} is a private folder.`
+  }
+  // A private folder is not always written in full. Each place the command
+  // names is also taken from the folder the command runs in, as the shell
+  // will take it, and looked at as a file tool's path is: `.ssh/id_rsa` run
+  // in the home folder, where a session with no project runs, and
+  // `../../.ssh/id_rsa` run in a project, lead to the same file as
+  // `~/.ssh/id_rsa`. Only places written in the command are found: one put
+  // together as the command runs, by a `cd`, a variable or a `*`, is not.
+  // The folder to run in is read as the check above reads it, with a `~`
+  // or `$HOME` at its start as the home folder.
+  const runsIn = typeof call.input.workdir === "string" ? resolve(projectFolder, atHome(call.input.workdir).replace(/^~(?=\/|$)/, home)) : projectFolder
+  for (const part of partsOf(whole, runsInput)) {
+    for (const place of placesIn(atHome(part))) {
+      if (ownSkill(place.replace(/^~(?=\/|$)/, home))) continue
+      if (insidePrivate(place, privateFolders, runsIn)) return `${place} is in a private folder.`
+    }
   }
   return undefined
 }

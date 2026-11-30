@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, relative } from "node:path"
 import { followLinks } from "../src/plugins/guard.ts"
 import { loadSettingsFiles, permissions, type PermissionsOptions, type Plugin, type Rule } from "../src/index.ts"
 import { actsOf, effectFor } from "../src/plugins/permissions/rules.ts"
@@ -1075,6 +1075,27 @@ test("the guard's private folders are blocked in auto mode as in every mode, sud
   expect(await attempt(shell("cat ~/.ssh/id_rsa"))).toStartWith("Blocked by the guard:")
   expect(await attempt(read(join(homedir(), ".ssh", "id_rsa")))).toStartWith("Blocked by the guard:")
   expect(asked).toEqual([])
+})
+
+test("the guard's private folders are blocked when a command reaches them by a relative path, from a project and from a session with none", async () => {
+  const { run, attempt, asked, ran, folder } = await start({ mode: "auto" })
+  const { session } = await run.evie.send({ type: "open_session", questions: true })
+  // The data folder, as it is written from the project beside it.
+  const data = relative(folder, run.home)
+
+  for (const command of [`cat ${data}/server-token`, `echo '{}' >> ${data}/evie.json`, `sqlite3 ${data}/evie.db .dump`]) {
+    expect(`${command} => ${await attempt(shell(command))}`).toStartWith(`${command} => Blocked by the guard:`)
+  }
+  expect(await attempt(shell("cat server-token"), undefined)).toBe("done")
+  expect(await attempt(shell("cat server-token", data))).toStartWith("Blocked by the guard:")
+  // A session with no project runs its commands in the home folder.
+  for (const command of ["cat .ssh/id_rsa", "cat .aws/credentials", "ls .gnupg"]) {
+    expect(`${command} => ${await attempt(shell(command), undefined, session)}`).toStartWith(`${command} => Blocked by the guard:`)
+  }
+  // The same names inside the project are the project's own.
+  for (const command of ["ls .ssh", "cat .aws/config", "cat .evie/evie.json"]) expect(await attempt(shell(command))).toBe("done")
+  expect(asked).toEqual([])
+  expect(ran).toEqual(["shell cat server-token", "shell ls .ssh", "shell cat .aws/config", "shell cat .evie/evie.json"])
 })
 
 test("in auto mode the owner's rules still decide first, and one that allows a kind of command never makes auto ask", async () => {

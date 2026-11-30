@@ -26,8 +26,10 @@ function setQuotesAside(command: string): { text: string; putBack(text: string):
 // `&` and new lines, and whatever is run inside `$(…)` or backticks. Each is
 // judged on its own, so `git status && git push` is not let through as
 // `git status`. An `&` that is part of a redirect, as in `2>&1`, does not split.
-export function partsOf(command: string): string[] {
-  const { text, putBack } = setQuotesAside(withoutHeredocs(command))
+// The text of a heredoc is left out, but for one `keep` says to keep (see
+// `withoutHeredocs`).
+export function partsOf(command: string, keep?: (line: string) => boolean): string[] {
+  const { text, putBack } = setQuotesAside(withoutHeredocs(command, keep))
   const inner = [...text.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)].map((found) => found[1] ?? found[2] ?? "")
   const pieces = [text, ...inner].flatMap((piece) => piece.split(/&&|\|\||;|\|&?|\n|(?<![>&])&(?![>&])/))
   const parts = pieces.map((piece) => putBack(piece.trim())).filter((piece) => piece !== "")

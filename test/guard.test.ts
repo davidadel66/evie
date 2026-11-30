@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
-import { homedir } from "node:os"
+import { realpath } from "node:fs/promises"
+import { homedir, tmpdir } from "node:os"
+import { join, relative } from "node:path"
 import { guard, type Plugin } from "../src/index.ts"
 import { toolProject } from "./support/tool-project.ts"
 
@@ -217,6 +219,109 @@ test("a shell command given a private folder to run in is refused", async () => 
 
   expect(await call("shell", { command: "ls", workdir: `${home}/.ssh` })).toStartWith("Blocked by the guard:")
 })
+
+// A data folder with a made-up name, beside the project's folder or in the
+// home folder, so that no test names the real one. Nothing is ever made there.
+const MADE_UP = "evie-data-made-up"
+
+test("a private folder is refused when it is reached by a path taken from the folder the command runs in", async () => {
+  const made = await toolProject([standIns, guard({ dataFolder: join(home, `.${MADE_UP}`) })])
+  stop = made.run.stop
+  // A session with no project runs its commands in the home folder.
+  const general = await made.run.evie.send({ type: "open_session" })
+
+  for (const command of [
+    "cat .ssh/id_rsa",
+    "cat ./.ssh/id_rsa",
+    "ls .ssh",
+    "cat .aws/credentials",
+    "gpg --homedir=.gnupg --list-secret-keys",
+    `cat .${MADE_UP}/server-token`,
+    `echo '{}' >> .${MADE_UP}/evie.json`,
+    `cat <.${MADE_UP}/.env`,
+    "cat .ssh/{id_rsa,id_ed25519}",
+    "cat .s's'h/id_rsa",
+    "echo ok; cat .ssh/id_rsa",
+    "echo $(cat .ssh/id_rsa)",
+    "bash <<'EOF'\ncat .ssh/id_rsa\nEOF",
+  ]) {
+    const result = await made.call("shell", { command }, general.session)
+    expect(`${command} => ${result}`).toStartWith(`${command} => Blocked by the guard:`)
+    expect(result).toContain("private folder")
+  }
+}, 30_000)
+
+test("a private folder is refused when a command climbs out of the project to it, or is given a folder to run in that leads to it", async () => {
+  const made = await toolProject([standIns, guard({ dataFolder: join(tmpdir(), MADE_UP) })])
+  stop = made.run.stop
+  const climb = relative(await realpath(made.run.projectFolder), await realpath(home))
+
+  // The project's folder is beside the made-up data folder.
+  for (const command of [`cat ../${MADE_UP}/server-token`, `cat ./src/../../${MADE_UP}/.env`, `cp ../${MADE_UP}/evie.db .`, `cat ${climb}/.ssh/id_rsa`]) {
+    expect(`${command} => ${await made.call("shell", { command })}`).toStartWith(`${command} => Blocked by the guard:`)
+  }
+  for (const [command, workdir] of [
+    ["cat .ssh/id_rsa", home],
+    ["cat ../.ssh/id_rsa", join(home, "Documents")],
+    [`cat ${MADE_UP}/server-token`, ".."],
+    // The guard reads a `~` at the start of a path as the home folder.
+    ["cat .ssh/id_rsa", "~"],
+    ["cat ../.aws/credentials", "~/Documents"],
+  ] as const) {
+    expect(`${command} in ${workdir} => ${await made.call("shell", { command, workdir })}`).toStartWith(`${command} in ${workdir} => Blocked by the guard:`)
+  }
+}, 30_000)
+
+test("a private folder is refused however the home folder is spelled on the way to it", async () => {
+  const { shell } = await project()
+
+  for (const command of [
+    'cat "$HOME"/.ssh/id_rsa',
+    'cat "${HOME}"/.ssh/id_rsa',
+    'cat "$HOME/.ssh/id_rsa"',
+    "cat ${HOME}/.ssh/id_rsa",
+    'cat ~/".ssh"/id_rsa',
+    "cat ~/Documents/../.ssh/id_rsa",
+    "cat $HOME/Documents/../.aws/credentials",
+    `cat ${home}/Documents/../.gnupg/secring.gpg`,
+    "cat --file=$HOME/Documents/../.ssh/id_rsa",
+  ]) {
+    expect(`${command} => ${await shell(command)}`).toStartWith(`${command} => Blocked by the guard:`)
+  }
+}, 30_000)
+
+test("a command that only mentions a private folder's name, as text or as a name inside the project, runs as before", async () => {
+  const made = await toolProject([standIns, guard({ dataFolder: join(home, `.${MADE_UP}`) })])
+  stop = made.run.stop
+  const general = await made.run.evie.send({ type: "open_session" })
+
+  const everyday = [
+    'git commit -m "keep .ssh/id_rsa and .aws/credentials out of the backup"',
+    'echo "the .ssh folder is private"',
+    "echo 'never read .gnupg'",
+    "grep -r ssh src/",
+    "grep -rn .ssh notes",
+    "ls -la | grep .ssh",
+    "rg '\\.aws/credentials' docs",
+    "sed -n '/.ssh/p' notes.md",
+    "cat > notes.md <<EOF\n.ssh/id_rsa is private\ncat .aws/credentials\nEOF",
+    `gh pr create --title Guard --body-file - <<'EOF'\ncat .ssh/id_rsa and .${MADE_UP}/server-token are refused\nEOF`,
+    "ssh-keygen -t ed25519 -f keys/id_ed25519",
+    "ls -la",
+    "git status",
+  ]
+  for (const session of [made.run.session, general.session]) {
+    for (const command of everyday) {
+      expect(`${command} => ${await made.call("shell", { command }, session)}`).toBe(`${command} => reached the tool`)
+    }
+  }
+  // In a project these name the project's own files and folders, which are not private.
+  for (const command of ["cat .evie/evie.json", "ls .ssh", "cat .aws/config", "mkdir -p .gnupg && ls .gnupg", `cat .${MADE_UP}/notes.md`, "cat ../sibling/.ssh/config", "ls", "pwd"]) {
+    expect(`${command} => ${await made.call("shell", { command })}`).toBe(`${command} => reached the tool`)
+  }
+  expect(await made.call("shell", { command: "ls .ssh", workdir: "src" })).toBe("reached the tool")
+  expect(await made.call("shell", { command: "ls .config notes.md", workdir: "~" })).toBe("reached the tool")
+}, 60_000)
 
 test("the data folder Evie is using is private, wherever it is", async () => {
   const made = await toolProject([standIns, guard({ dataFolder: "/somewhere/else/evie-data" })])
