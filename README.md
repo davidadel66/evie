@@ -1363,6 +1363,11 @@ is optional: without it Evie can still read a web page it is given the
 address of, but cannot search. `EVIE_TOKEN` is for a device that connects
 to a server on another computer; see "The server and other devices".
 
+A command Evie runs is not given these: the keys in `.env` never leave
+Evie, and a key or `EVIE_TOKEN` set in the environment `evie serve` was
+started with is taken out of the environment its commands get. The rest of
+that environment, `PATH` and `GH_TOKEN` among it, is passed on.
+
 **`evie.json` is for everything else:** the model, how long a reply may be,
 and which plugins load.
 

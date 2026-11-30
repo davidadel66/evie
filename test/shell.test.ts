@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test"
-import { readFile, realpath, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { homedir } from "node:os"
-import { shell } from "../src/index.ts"
+import { homedir, tmpdir } from "node:os"
+import { openrouter, shell, web, type Plugin } from "../src/index.ts"
+import { startCommand, withholdFromCommands } from "../src/core/processes.ts"
 import { toolProject } from "./support/tool-project.ts"
 
 let stop: (() => Promise<void>) | undefined
@@ -143,5 +144,67 @@ test("a process group Evie may not signal is not taken for its command's, so the
     expect(await call("shell", { command: "sleep 0.5 & echo early", timeout: 3 })).toBe("early")
   } finally {
     process.kill = kill
+  }
+})
+
+// Sets variables in this process's own environment, which stands for the
+// one `evie serve` was started with, and gives back what puts it as it was.
+function inEnvironment(values: Record<string, string>): () => void {
+  const before = Object.keys(values).map((name) => [name, process.env[name]] as const)
+  Object.assign(process.env, values)
+  return () => {
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+}
+
+test("a command is started without the keys evie's plugins read and without its token, and with the rest of evie's environment", async () => {
+  // A plugin says which keys it reads, as openrouter and web do.
+  const keyed: Plugin = { name: "keyed", keys: [{ name: "MADE_UP_API_KEY", about: "A stand-in for a key a plugin reads." }], setup() {} }
+  const restore = inEnvironment({
+    OPENROUTER_API_KEY: "made-up-openrouter-key",
+    BRAVE_API_KEY: "made-up-brave-key",
+    MADE_UP_API_KEY: "made-up-plugin-key",
+    EVIE_TOKEN: "made-up-token",
+    MADE_UP_ORDINARY: "an ordinary value",
+    GH_TOKEN: "made-up-gh-token",
+  })
+  try {
+    const made = await toolProject([shell(), keyed, web({ env: {} }), openrouter({ env: {} })])
+    stop = made.run.stop
+
+    const shown = 'echo "[$OPENROUTER_API_KEY][$BRAVE_API_KEY][$MADE_UP_API_KEY][$EVIE_TOKEN]"; echo "[$MADE_UP_ORDINARY][$GH_TOKEN][${PATH:+a path}][$HOME]"'
+    expect(await made.call("shell", { command: shown })).toBe(`[][][][]\n[an ordinary value][made-up-gh-token][a path][${process.env.HOME}]`)
+    // Nor are they there for a program the command starts to read.
+    expect(await made.call("shell", { command: "env | grep -c -E '^(OPENROUTER_API_KEY|BRAVE_API_KEY|MADE_UP_API_KEY|EVIE_TOKEN)=' ; env | grep -c '^MADE_UP_ORDINARY='" })).toBe("0\n1")
+  } finally {
+    restore()
+  }
+})
+
+test("every command evie starts, a background job's and a dashboard's too, is started that way", async () => {
+  const folder = await realpath(await mkdtemp(join(tmpdir(), "evie-commands-")))
+  const restore = inEnvironment({ MADE_UP_API_KEY: "made-up-plugin-key", MADE_UP_OTHER_KEY: "made-up-other-key", EVIE_TOKEN: "made-up-token", MADE_UP_ORDINARY: "an ordinary value" })
+  try {
+    // The one place a command is started from, by the shell tool and by the
+    // dashboards alike, once the names of the keys have been told to it.
+    withholdFromCommands(["MADE_UP_OTHER_KEY"])
+    const output = join(folder, "printed.log")
+    const running = startCommand('echo "[$MADE_UP_OTHER_KEY][$EVIE_TOKEN][$MADE_UP_ORDINARY][${PATH:+a path}]"', folder, output)
+    expect(await running.ended).toMatchObject({ how: "exited", status: 0 })
+    expect(await readFile(output, "utf8")).toBe("[][][an ordinary value][a path]\n")
+
+    const keyed: Plugin = { name: "keyed", keys: [{ name: "MADE_UP_API_KEY", about: "A stand-in for a key a plugin reads." }], setup() {} }
+    const made = await toolProject([shell(), keyed])
+    stop = made.run.stop
+    const started = await made.call("shell", { command: 'echo "[$MADE_UP_API_KEY][$EVIE_TOKEN][$MADE_UP_ORDINARY]"', background: true })
+    const printedTo = /its output is being written to (\S+)\.\n/.exec(started)![1]!
+    for (let tries = 0; tries < 100 && (await readFile(printedTo, "utf8").catch(() => "")) === ""; tries++) await Bun.sleep(20)
+    expect(await readFile(printedTo, "utf8")).toBe("[][][an ordinary value]\n")
+  } finally {
+    restore()
+    await rm(folder, { recursive: true, force: true })
   }
 })

@@ -1,3 +1,4 @@
+import { withholdFromCommands } from "./processes.ts"
 import type { CheckedToolCall, HookContext, Hooks, Host, Plugin, Project, Registry, Request } from "./types.ts"
 
 function createRegistry<Entry extends { name: string }>(kind: string): Registry<Entry> {
@@ -61,6 +62,8 @@ export async function createHost(
   })
 
   for (const plugin of plugins) {
+    // A key the plugin reads is Evie's to use, and is kept from the commands Evie starts.
+    withholdFromCommands((plugin.keys ?? []).map((key) => key.name))
     try {
       await plugin.setup(hostFor(plugin.name))
     } catch (cause) {
