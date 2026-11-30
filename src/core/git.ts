@@ -98,22 +98,39 @@ async function filterNames(folder: string): Promise<string[]> {
   return [...new Set(names)]
 }
 
-// The environment for a git command run as the options say.
-export async function gitEnv(folder: string, options: { worktree?: boolean; remote?: boolean } = {}): Promise<Record<string, string>> {
-  const filters = options.worktree ? await filterNames(folder) : []
+// The environment for a git command with these filters turned off too.
+function envWithout(filters: string[], remote: boolean): Record<string, string> {
   const off = filters.flatMap((filter): [string, string][] => [
     [`filter.${filter}.clean`, ""],
     [`filter.${filter}.smudge`, ""],
     [`filter.${filter}.process`, ""],
     [`filter.${filter}.required`, "false"],
   ])
-  return envWith([...ALWAYS, ...(options.remote ? [] : LOCAL), ...off], options.remote === true)
+  return envWith([...ALWAYS, ...(remote ? [] : LOCAL), ...off], remote)
+}
+
+// The environment for a git command run as the options say.
+export async function gitEnv(folder: string, options: { worktree?: boolean; remote?: boolean } = {}): Promise<Record<string, string>> {
+  return envWithout(options.worktree ? await filterNames(folder) : [], options.remote === true)
 }
 
 // Runs git in a folder, as above, and gives back how it went. A git that
 // cannot be started is code 127.
 export async function runGit(folder: string, args: string[], options: GitOptions = {}): Promise<GitRun> {
-  return spawn(folder, ["--no-pager", ...args], await gitEnv(folder, options), options)
+  return gitIn(folder)(args, options)
+}
+
+// The same for several commands that make one answer, such as the git
+// status: what it gives runs each as runGit would, but the filters the
+// settings name are read once, by the first command that reads the
+// folder's files, and turned off for every one that does. It is made for
+// the one answer and then let go, since the settings may change.
+export function gitIn(folder: string): (args: string[], options?: GitOptions) => Promise<GitRun> {
+  let filters: Promise<string[]> | undefined
+  return async (args, options = {}) => {
+    const off = options.worktree ? await (filters ??= filterNames(folder)) : []
+    return spawn(folder, ["--no-pager", ...args], envWithout(off, options.remote === true), options)
+  }
 }
 
 async function spawn(folder: string, args: string[], env: Record<string, string>, options: GitOptions): Promise<GitRun> {
