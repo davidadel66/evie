@@ -39,6 +39,16 @@ type EventRow = { session: string; seq: number; type: string; body: string; time
 // the move, which is the event straight after it.
 export const NOT_ACTIVITY = `(event.type IN ('settled', 'named', 'moved') OR (event.type = 'note' AND EXISTS (SELECT 1 FROM event AS move WHERE move.session = event.session AND move.seq = event.seq - 1 AND move.type = 'moved')))`
 
+// The number of a session's latest event of any of the types given, as an
+// SQL expression, or 0 when it has none. `session` is the SQL that gives
+// the session's id. Each type is looked up on its own, through the index of
+// events by type, where a session's events of one type are in order, so its
+// latest is found in one step however long the log is. Asked for several
+// types at once, as `type IN (...) ORDER BY seq DESC LIMIT 1`, SQLite reads
+// the log back from its end until it meets one of them.
+export const latestOf = (session: string, types: readonly [string, string, ...string[]]) =>
+  `MAX(${types.map((type) => `COALESCE((SELECT MAX(latest.seq) FROM event AS latest WHERE latest.session = ${session} AND latest.type = '${type}'), 0)`).join(", ")})`
+
 export function createEventLog(db: Database): EventLog {
   const nextSeq = db.query<{ seq: number }, [string]>(
     "SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM event WHERE session = ?",

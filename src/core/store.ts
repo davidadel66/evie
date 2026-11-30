@@ -63,6 +63,14 @@ export const MIGRATIONS: Migration[] = [
     db.run("ALTER TABLE project ADD COLUMN icon TEXT")
     db.run("ALTER TABLE project ADD COLUMN colour TEXT")
   },
+  // 6: an index of each session's events by their type, in order. A
+  // session's latest event of one type, such as its name, its branch or the
+  // start of its turn, is then found in one step. By the log's key alone it
+  // is found by reading the log back from its end, and one written once, as
+  // the session started, is met only at the far end of it.
+  (db) => {
+    db.run("CREATE INDEX event_by_type ON event (session, type, seq)")
+  },
 ]
 
 // Opens Evie's one database file and brings its tables up to date.

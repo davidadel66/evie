@@ -712,6 +712,53 @@ test("Evie starts, and lists sessions, on a data folder whose log holds bodies o
   ])
 })
 
+test("a session is listed from a few of its events, however long its log is: one with a long log is listed about as quickly as one with a short log", async () => {
+  // A session whose log was written straight in: on a branch and named as
+  // it started, then a turn of many steps that has not ended, so that its
+  // name, its branch and its turn's start are all far back in the log.
+  const listedWith = async (events: number) => {
+    const { run } = await start([])
+    await run.evie.close()
+    const now = Date.now()
+    const db = new Database(join(run.home, "evie.db"))
+    const add = db.query("INSERT INTO event (session, seq, type, body, time) VALUES (?, ?, ?, ?, ?)")
+    db.transaction(() => {
+      let seq = 0
+      const write = (type: string, body: unknown) => add.run(run.session, ++seq, type, JSON.stringify(body), now)
+      write("turn_start", {})
+      write("user_message", { text: "hi" })
+      write("branch", { branch: "main" })
+      write("named", { name: "A long one" })
+      while (seq < events) {
+        write("assistant_message", { text: "", toolCalls: [{ id: `call-${seq}`, name: "shell", arguments: "{}" }] })
+        write("tool_result", { callId: `call-${seq - 1}`, name: "shell", text: "done" })
+      }
+    })()
+    db.close()
+    const again = await startEvie([scriptedProvider([]).plugin], { home: run.home })
+    cleanups.push(again.stop)
+    // The quickest of several, so that a pause of the computer's is not counted.
+    let quickest = Infinity
+    for (let tries = 0; tries < 20; tries++) {
+      const from = performance.now()
+      await again.evie.send({ type: "list_sessions" })
+      quickest = Math.min(quickest, performance.now() - from)
+    }
+    return { quickest, listed: await again.evie.send({ type: "list_sessions" }), session: run.session, project: run.project!.id, now }
+  }
+
+  const short = await listedWith(200)
+  const long = await listedWith(40_000)
+
+  for (const { listed, session, project, now } of [short, long]) {
+    expect(listed).toEqual([{ session, project, name: "A long one", state: "active", lastActive: now, branch: "main" }])
+  }
+  // A log 200 times as long. Read from end to end for its name and its
+  // branch, it takes about 200 times as long to list; a millisecond is
+  // allowed for what a list costs whatever it holds.
+  expect(long.quickest).toBeLessThan(short.quickest * 10 + 1)
+})
+
 // ---- History ------------------------------------------------------------------------------------
 
 test("a session's history is read a page at a time, back from its latest events, each page in order, saying whether there are earlier ones", async () => {
