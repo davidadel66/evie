@@ -186,6 +186,91 @@ test("a failure after text has streamed ends the reply and is not retried", asyn
   ])
 })
 
+// The frame OpenRouter sent on 2026-11-30, a minute into a reply that had
+// brought no text: the company running the model failed part way through.
+const upstreamFailed = data({ error: { code: 502, message: "JSON error injected into SSE stream" }, choices: [] })
+
+test("a reply that fails before any of it has arrived is asked for again", async () => {
+  const { chunks, calls, waits } = await ask([ok(upstreamFailed), ok(text("Hello"), usage("stop"), DONE)])
+
+  expect(calls).toHaveLength(2)
+  expect(waits).toEqual([1000])
+  expect(chunks).toEqual([
+    { type: "text", text: "Hello" },
+    { type: "finish", reason: "stop", usage: { inputTokens: 12, outputTokens: 5 } },
+  ])
+})
+
+test("a reply that fails because the request itself was refused is not asked for again", async () => {
+  const refused = data({ error: { code: 400, message: "This endpoint's maximum context length is 1000 tokens" }, choices: [] })
+  const { chunks, calls } = await ask([ok(refused)])
+
+  expect(calls).toHaveLength(1)
+  expect(chunks).toEqual([
+    {
+      type: "finish",
+      reason: "error",
+      error: "OpenRouter could not finish the reply (400): This endpoint's maximum context length is 1000 tokens",
+      tooLong: true,
+      refused: true,
+    },
+  ])
+})
+
+test("a connection that breaks before any of the reply has arrived is made again", async () => {
+  const { chunks, calls } = await ask([{ status: 200, body: "", cutOff: true }, ok(text("Hello"), usage("stop"), DONE)])
+
+  expect(calls).toHaveLength(2)
+  expect(chunks[0]).toEqual({ type: "text", text: "Hello" })
+  expect(chunks.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
+})
+
+test("a reply that keeps failing before any of it arrives is given up on after three more tries", async () => {
+  const { chunks, calls, waits } = await ask([ok(upstreamFailed), ok(upstreamFailed), ok(upstreamFailed), ok(upstreamFailed)])
+
+  expect(calls).toHaveLength(4)
+  expect(waits).toEqual([1000, 2000, 4000])
+  expect(chunks).toEqual([
+    { type: "finish", reason: "error", error: "OpenRouter could not finish the reply (502): JSON error injected into SSE stream" },
+  ])
+})
+
+// Seen on 2026-11-27: a reply ended with "error" as its reason and no error beside it.
+test("a reply that ends saying only that there was an error is asked for again, and reported as a failure when it keeps happening", async () => {
+  const failedUpstream = finish("error")
+  const { chunks, calls } = await ask([ok(failedUpstream), ok(text("Hello"), usage("stop"), DONE)])
+
+  expect(calls).toHaveLength(2)
+  expect(chunks[0]).toEqual({ type: "text", text: "Hello" })
+
+  const again = await ask([ok(text("Hel"), failedUpstream)])
+
+  expect(again.calls).toHaveLength(1)
+  expect(again.chunks.at(-1)).toEqual({ type: "finish", reason: "error", error: "OpenRouter could not finish the reply: the model's provider failed and gave no reason." })
+})
+
+test("a reply that stops without having started is asked for again", async () => {
+  const { chunks, calls } = await ask([ok(), ok(text("Hello"), usage("stop"), DONE)])
+
+  expect(calls).toHaveLength(2)
+  expect(chunks[0]).toEqual({ type: "text", text: "Hello" })
+})
+
+test("a reply that breaks off part way through a tool call is asked for again, and only the whole call is passed on", async () => {
+  const piece = (id: string | undefined, name: string | undefined, args: string) =>
+    data({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...(id && { id }), function: { ...(name && { name }), arguments: args } }] }, finish_reason: null }] })
+  const { chunks, calls } = await ask([
+    ok(piece("call_1", "read", '{"pa')),
+    ok(piece("call_2", "read", '{"path":'), piece(undefined, undefined, '"a.txt"}'), usage("tool_calls"), DONE),
+  ])
+
+  expect(calls).toHaveLength(2)
+  expect(chunks).toEqual([
+    { type: "tool_call", id: "call_2", name: "read", arguments: '{"path":"a.txt"}' },
+    { type: "finish", reason: "tool_calls", usage: { inputTokens: 12, outputTokens: 5 } },
+  ])
+})
+
 test("a reply that stops without finishing is reported as a failure", async () => {
   const { chunks } = await ask([ok(text("Hello"))])
 

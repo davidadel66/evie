@@ -154,37 +154,55 @@ export function createOpenRouterProvider(options: OpenRouterOptions): Provider {
         signal,
       }
 
-      // A request is retried only while nothing has been received: once a
-      // reply has started streaming, a failure ends it.
-      let response: Response | undefined
-      let problem = ""
-      let status: number | undefined
+      // A request is sent again, up to three times, while none of its reply
+      // has been passed on: when it is refused for a passing reason or
+      // cannot be reached, and when a reply that had started fails before
+      // any of it arrived, as when the company running the model fails
+      // while the model is still thinking. Once part of a reply has been
+      // passed on, a failure ends it: the part cannot be taken back.
+      let problem: Chunk | undefined
       let delay = 0
       for (let attempt = 0; attempt <= RETRIES; attempt++) {
         if (attempt > 0) await sleep(delay, signal)
         if (signal.aborted) break
+        let response: Response
         try {
-          const received = await send(ENDPOINT, init)
-          if (received.ok) {
-            response = received
-            break
-          }
-          problem = `OpenRouter could not answer (${received.status}): ${await errorMessage(received)}`
-          status = received.status
-          const retryable = received.status === 429 || received.status >= 500
-          if (!retryable) break
-          delay = retryAfter(received) ?? 1000 * 2 ** attempt
+          response = await send(ENDPOINT, init)
         } catch (cause) {
           if (signal.aborted) break
-          problem = `OpenRouter could not be reached: ${cause instanceof Error ? cause.message : String(cause)}`
-          status = undefined
+          problem = failed(`OpenRouter could not be reached: ${cause instanceof Error ? cause.message : String(cause)}`)
           delay = 1000 * 2 ** attempt
+          continue
         }
+        if (!response.ok) {
+          problem = failed(`OpenRouter could not answer (${response.status}): ${await errorMessage(response)}`, response.status)
+          const retryable = response.status === 429 || response.status >= 500
+          if (!retryable) break
+          delay = retryAfter(response) ?? 1000 * 2 ** attempt
+          continue
+        }
+
+        let passedOn = false
+        let sendAgain = false
+        for await (const chunk of readReply(response, signal)) {
+          if (chunk.type !== "again") {
+            passedOn = true
+            yield chunk
+            continue
+          }
+          if (passedOn || attempt === RETRIES || signal.aborted) {
+            yield chunk.failure
+            return
+          }
+          problem = chunk.failure
+          sendAgain = true
+          break
+        }
+        if (!sendAgain) return
+        delay = 1000 * 2 ** attempt
       }
 
-      if (signal.aborted) yield failed("The request was cancelled.")
-      else if (!response) yield failed(problem, status)
-      else yield* readReply(response, signal)
+      yield signal.aborted || !problem ? failed("The request was cancelled.") : problem
     },
   }
 }
@@ -303,7 +321,12 @@ function callWrittenAsText(text: string): boolean {
   return CALL_MARKUP.some((tag) => prose.includes(tag))
 }
 
-async function* readReply(response: Response, signal: AbortSignal): AsyncGenerator<Chunk> {
+// A reply's failure that sending the request again may get past: the fault
+// was on the way to the model or at the company running it, not in the request.
+type Again = { type: "again"; failure: Chunk }
+const again = (failure: Chunk): Again => ({ type: "again", failure })
+
+async function* readReply(response: Response, signal: AbortSignal): AsyncGenerator<Chunk | Again> {
   // A tool call arrives in pieces that share an index. The first piece has
   // its id and name; later pieces add to its arguments.
   const calls = new Map<number, { id: string; name: string; arguments: string }>()
@@ -323,12 +346,17 @@ async function* readReply(response: Response, signal: AbortSignal): AsyncGenerat
     } catch (cause) {
       // The connection broke part way through the reply.
       if (signal.aborted) yield failed("The request was cancelled.")
-      else yield failed(`The connection to OpenRouter was lost: ${cause instanceof Error ? cause.message : String(cause)}`)
+      else yield again(failed(`The connection to OpenRouter was lost: ${cause instanceof Error ? cause.message : String(cause)}`))
       return
     }
     if (chunk.error) {
       const code = chunk.error.code ?? "unknown"
-      yield failed(`OpenRouter could not finish the reply (${code}): ${chunk.error.message ?? "no reason given"}`, Number(chunk.error.code))
+      const status = Number(chunk.error.code)
+      const failure = failed(`OpenRouter could not finish the reply (${code}): ${chunk.error.message ?? "no reason given"}`, status)
+      // A request refused for what is in it would be refused again. A code
+      // that is not a number, or is missing, is taken for a passing fault.
+      const refusedForItself = status >= 400 && status < 500 && status !== 408 && status !== 429
+      yield refusedForItself ? failure : again(failure)
       return
     }
     const choice = chunk.choices?.[0]
@@ -359,6 +387,18 @@ async function* readReply(response: Response, signal: AbortSignal): AsyncGenerat
     }
   }
 
+  // A reply that broke off, or that the company running the model ended as
+  // failed, is a passing fault. Its tool calls are not passed on: one may
+  // be cut short, and none of them is run when a reply fails.
+  if (finishReason === undefined) {
+    yield again(failed("The reply ended before it was finished."))
+    return
+  }
+  if (finishReason === "error") {
+    yield again(failed("OpenRouter could not finish the reply: the model's provider failed and gave no reason."))
+    return
+  }
+
   for (const index of [...calls.keys()].sort((a, b) => a - b)) {
     yield { type: "tool_call", ...calls.get(index)! }
   }
@@ -375,9 +415,6 @@ async function* readReply(response: Response, signal: AbortSignal): AsyncGenerat
     case "tool_calls":
     case "length":
       yield { type: "finish", reason: finishReason, ...(usage && { usage }) }
-      return
-    case undefined:
-      yield failed("The reply ended before it was finished.")
       return
     case "content_filter":
       yield failed("The reply was blocked by a content filter.")
