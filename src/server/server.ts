@@ -128,11 +128,37 @@ const COOKIE_LASTS = 400 * 24 * 60 * 60
 // A device sends far fewer commands than this while its line is down, and
 // each reply kept is small.
 const REMEMBERED = 200
-// Commands that only read, whose replies can be large, such as a file read
-// from a workspace's Storage, a diff, or a changed file's whole sides: they
-// are not remembered, so they take none of the places. Carried out again,
-// they change nothing.
-const NOT_REMEMBERED: ReadonlySet<string> = new Set(["list_storage", "read_storage", "count_storage", "list_files", "read_changes", "read_file_sides", "list_dashboards", "read_instructions", "read_usage"])
+// Commands that only read: carried out again, they change nothing, so a
+// reply to one is never remembered, and they take none of the places. Their
+// replies can be large, as a page of a conversation's history is, up to
+// 1 MB, or a file read from a workspace's Storage, a diff, or a changed
+// file's whole sides, and a page makes them all the time: remembered, the
+// last 200 of each device would be held for as long as the server runs.
+// One sent again after the line dropped is also answered with how things
+// stand now, where a remembered reply would tell of before the drop.
+const NOT_REMEMBERED: ReadonlySet<Command["type"]> = new Set<Command["type"]>([
+  "read_history",
+  "list_sessions",
+  "list_projects",
+  "list_commands",
+  "list_models",
+  "list_subagents",
+  "list_changes",
+  "read_changes",
+  "read_file_sides",
+  "read_context",
+  "read_job_output",
+  "read_pull_request",
+  "read_git_status",
+  "read_settings",
+  "read_usage",
+  "read_instructions",
+  "list_storage",
+  "read_storage",
+  "count_storage",
+  "list_files",
+  "list_dashboards",
+])
 // The images an attachment is given back as, to show: those a browser
 // draws and never runs.
 const SHOWN = ["image/png", "image/jpeg", "image/gif", "image/webp"]
