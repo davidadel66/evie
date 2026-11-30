@@ -882,8 +882,8 @@ function appRoutes(app: WebApp | undefined): Record<string, HTMLBundle | ((reque
   if (!("files" in app)) return { [PATHS.page]: app.page, [PATHS.signIn]: app.page }
   const routes: Record<string, (request: Request) => Response | Promise<Response>> = {}
   for (const [path, file] of Object.entries(app.files)) routes[path] = fileRoute(file, "public, max-age=31536000, immutable")
-  const sealed = pageHeaders(new TextDecoder().decode(app.page.identity))
-  for (const path of [PATHS.page, PATHS.signIn]) routes[path] = fileRoute(app.page, "no-cache", sealed)
+  const policy = pageHeaders(new TextDecoder().decode(app.page.identity))
+  for (const path of [PATHS.page, PATHS.signIn]) routes[path] = fileRoute(app.page, "no-cache", policy)
   routes[`${shikiAddress()}*`] = shikiRoute()
   return routes
 }

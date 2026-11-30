@@ -150,8 +150,8 @@ const said = (message: InboxMessage): EventBodies["user_message"] => ({
 // final answer. A step is one model request plus the tool calls it asks for;
 // a turn takes as many steps as the model needs. The loop keeps no
 // conversation of its own: each request is rebuilt from the event log's
-// events, which are read once for a turn and read on from as it goes (see
-// `eventsNow`), and let go when the turn ends.
+// events, which are read once as its turns start and read on from as they
+// go (see `eventsNow`), and let go when they are done.
 export function createLoop(options: LoopOptions): Loop {
   const { session, project, outputFolder, model, maxTokens, log, inbox, host, hooks, provider, atomically, emit } = options
   const folder = project?.folder ?? null
@@ -182,7 +182,8 @@ export function createLoop(options: LoopOptions): Loop {
   // each hook, those already read are kept and only the ones stored since
   // are read, by their numbers. A log is only ever added to, so the two
   // together are the whole of it, whoever stored the new ones. They are let
-  // go when the turn ends: the next reads the log afresh.
+  // go once the loop has nothing left to do, so that an idle session holds
+  // none of its conversation: the next turn reads the log afresh.
   let known: StoredEvent[] = []
   const eventsNow = (): readonly StoredEvent[] => {
     const more = log.events(session, known.at(-1)?.seq)
@@ -651,7 +652,6 @@ export function createLoop(options: LoopOptions): Loop {
       writeNotes("quiet")
       emit(log.append(session, "turn_end", error === undefined ? { reason } : { reason, error }))
       readBranch()
-      known = []
     }
   }
 

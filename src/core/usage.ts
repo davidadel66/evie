@@ -22,7 +22,8 @@ function midnight(now: number): number {
 // null when the reply has none of it, as an older reply has no cost.
 type Reply = { session: string; time: number; input: unknown; output: unknown; cached: unknown; cost: unknown }
 
-const number = (value: unknown) => (typeof value === "number" ? value : 0)
+// A count as it is added up: the number, or nothing for a reply that has none of it.
+const numberOf = (value: unknown) => (typeof value === "number" ? value : 0)
 
 export function readUsage(db: Database, project: string, now = Date.now()): ProjectUsage {
   const since = { today: midnight(now), week: now - 7 * DAY, month: now - 30 * DAY, all: 0 }
@@ -48,10 +49,10 @@ export function readUsage(db: Database, project: string, now = Date.now()): Proj
       if (reply.time < from) continue
       sessions.add(reply.session)
       used.replies += 1
-      used.inputTokens += number(reply.input)
-      used.outputTokens += number(reply.output)
-      used.cachedTokens += number(reply.cached)
-      used.cost += number(reply.cost)
+      used.inputTokens += numberOf(reply.input)
+      used.outputTokens += numberOf(reply.output)
+      used.cachedTokens += numberOf(reply.cached)
+      used.cost += numberOf(reply.cost)
       if (reply.cost === null) used.unpriced += 1
     }
     return { ...used, sessions: sessions.size }

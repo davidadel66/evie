@@ -24,10 +24,6 @@ import type { GitStatus, Project } from "./types.ts"
 
 // The branches offered to switch to, at most.
 const MOST_BRANCHES = 20
-// Of the files git does not track, as many are read for their lines as one
-// comparison in the diff reads (MOST_FILES in changes.ts), each as the diff
-// reads it (contentsAt), which is up to a megabyte.
-
 // Git as one read of the status runs it: each command as git.ts runs any,
 // with the folder's settings read once between them.
 type Git = ReturnType<typeof gitIn>
@@ -165,7 +161,9 @@ async function changesOf(git: Git, folder: string, commit: string | undefined, b
 // the folder. Git counts nothing in a file it does not track, so each is
 // read here, and a folder may hold any number of them of any size, as one
 // with its dependencies not ignored does: only the first MOST_FILES git
-// lists are read, and git is stopped once it has listed more. The files
+// lists are read, as many as one comparison in the diff reads, each as the
+// diff reads it (contentsAt), which is up to a megabyte, and git is stopped
+// once it has listed more. The files
 // past them count no lines, as the diff shows them with none; the folder's
 // work is not committed all the same, which git's status says.
 async function linesNotTracked(git: Git, folder: string, all: boolean): Promise<number> {

@@ -53,7 +53,7 @@ export const NOT_ACTIVITY = `(event.type IN ('settled', 'named', 'moved') OR (ev
 // latest is found in one step however long the log is. Asked for several
 // types at once, as `type IN (...) ORDER BY seq DESC LIMIT 1`, SQLite reads
 // the log back from its end until it meets one of them.
-export function latestOf(session: string, types: readonly [string, ...string[]]): string {
+export function latestOf(session: string, types: readonly [StoredEventType, ...StoredEventType[]]): string {
   const each = types.map((type) => `COALESCE((SELECT MAX(latest.seq) FROM event AS latest WHERE latest.session = ${session} AND latest.type = '${type}'), 0)`)
   // With one value, SQL's MAX is the other MAX, which takes a column's.
   return each.length === 1 ? each[0]! : `MAX(${each.join(", ")})`
@@ -76,13 +76,11 @@ export function createEventLog(db: Database): EventLog {
   // last reading was left part way ("bad parameter or other API misuse").
   const AFTER = "SELECT session, seq, type, body, time FROM event WHERE session = ? AND seq > ? ORDER BY seq"
   // Read whole each time, so it is kept, where the pages' statements are not.
-  const selectAfter = db.query<EventRow, [string, number]>(AFTER)
+  const selectSince = db.query<EventRow, [string, number]>(AFTER)
   const lastSeq = db.query<{ seq: number }, [string]>("SELECT COALESCE(MAX(seq), 0) AS seq FROM event WHERE session = ?")
-  const lastTurn = db.query<{ type: string }, [string]>(
-    "SELECT type FROM event WHERE session = ? AND type IN ('turn_start', 'turn_end') ORDER BY seq DESC LIMIT 1",
-  )
+  const lastTurn = db.query<{ type: string }, [string]>(`SELECT type FROM event WHERE session = ?1 AND seq = ${latestOf("?1", ["turn_start", "turn_end"])}`)
   const lastTurns = db.query<{ id: string }, []>(
-    `SELECT id FROM session WHERE (SELECT type FROM event WHERE event.session = session.id AND type IN ('turn_start', 'turn_end') ORDER BY seq DESC LIMIT 1) = 'turn_start'`,
+    `SELECT id FROM session WHERE (SELECT type FROM event WHERE event.session = session.id AND event.seq = ${latestOf("session.id", ["turn_start", "turn_end"])}) = 'turn_start'`,
   )
   const removeAll = db.query("DELETE FROM event WHERE session = ?")
   const withAttachments = db.query<{ body: string }, [string]>(
@@ -111,7 +109,7 @@ export function createEventLog(db: Database): EventLog {
     },
 
     events(session, after) {
-      return (after === undefined ? select.all(session) : selectAfter.all(session, after)).map(fromRow)
+      return (after === undefined ? select.all(session) : selectSince.all(session, after)).map(fromRow)
     },
 
     last(session, types) {
