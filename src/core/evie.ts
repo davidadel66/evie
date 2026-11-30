@@ -203,7 +203,11 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
     const given = project && options.projectSettings ? await options.projectSettings(project, { ask }) : []
     const own: ProjectSettings = "plugins" in given ? given : { plugins: given }
     const kept = options.plugins.filter((plugin) => !own.disable?.includes(plugin.name))
-    const { host, hooks, provider } = await setUpPlugins([...kept, ...own.plugins], project, options.withhold)
+    // A key is in Evie's environment whichever plugins a project uses, so
+    // the keys of every global plugin are kept from its commands, those of
+    // one it switches off too.
+    const withhold = [...(options.withhold ?? []), ...options.plugins.flatMap((plugin) => (plugin.keys ?? []).map((key) => key.name))]
+    const { host, hooks, provider } = await setUpPlugins([...kept, ...own.plugins], project, withhold)
     return {
       host,
       hooks,

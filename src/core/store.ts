@@ -68,9 +68,11 @@ export const MIGRATIONS: Migration[] = [
   // session's latest event of one type, such as its name, its branch or the
   // start of its turn, is then found in one step. By the log's key alone it
   // is found by reading the log back from its end, and one written once, as
-  // the session started, is met only at the far end of it.
+  // the session started, is met only at the far end of it. Made only if it
+  // is not there, so that two programs that open an older database at the
+  // same moment, as the server and `evie token` can, both get through.
   (db) => {
-    db.run("CREATE INDEX event_by_type ON event (session, type, seq)")
+    db.run("CREATE INDEX IF NOT EXISTS event_by_type ON event (session, type, seq)")
   },
 ]
 

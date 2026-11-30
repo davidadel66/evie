@@ -185,6 +185,20 @@ test("a command is started without the keys evie's plugins read and without its 
   }
 })
 
+test("a project that switches a plugin off still starts its commands without the key that plugin reads", async () => {
+  const keyed: Plugin = { name: "keyed", keys: [{ name: "MADE_UP_API_KEY", about: "A stand-in for a key a plugin reads." }], setup() {} }
+  const restore = inEnvironment({ MADE_UP_API_KEY: "made-up-plugin-key", MADE_UP_ORDINARY: "an ordinary value" })
+  try {
+    // The key is still in Evie's environment, whichever of its plugins a project uses.
+    const made = await toolProject([shell(), keyed], {}, { projectSettings: () => ({ plugins: [], disable: ["keyed"] }) })
+    stop = made.run.stop
+
+    expect(await made.call("shell", { command: 'echo "[$MADE_UP_API_KEY][$MADE_UP_ORDINARY]"' })).toBe("[][an ordinary value]")
+  } finally {
+    restore()
+  }
+})
+
 test("every command evie starts, a background job's and a dashboard's too, is started that way", async () => {
   const folder = await realpath(await mkdtemp(join(tmpdir(), "evie-commands-")))
   const restore = inEnvironment({ MADE_UP_API_KEY: "made-up-plugin-key", MADE_UP_OTHER_KEY: "made-up-other-key", EVIE_TOKEN: "made-up-token", MADE_UP_ORDINARY: "an ordinary value" })
