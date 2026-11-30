@@ -69,6 +69,10 @@ export type EvieOptions = {
   // What opens a project's folder on this computer: its file manager when
   // left out, which is for tests to change.
   openFolder?: (folder: string) => Promise<void>
+  // Names in Evie's own environment, besides the keys its plugins read,
+  // that the commands it starts are not given, such as the token a client
+  // connects with, which the program that starts Evie knows the name of.
+  withhold?: readonly string[]
 }
 
 // How long reading how full a conversation is waits for a model's limit to
@@ -128,8 +132,8 @@ const RESTARTS_WINDOW = 5 * 60_000
 // back their host and the provider sessions there use. Fails, saying why,
 // when they cannot be set up together, as when two register a tool of the
 // same name, or none registers a provider.
-export async function setUpPlugins(plugins: readonly Plugin[], project: Project | null): Promise<{ host: Host; hooks: HookRunner; provider: Provider }> {
-  const { host, hooks } = await createHost(plugins, project)
+export async function setUpPlugins(plugins: readonly Plugin[], project: Project | null, withhold: readonly string[] = []): Promise<{ host: Host; hooks: HookRunner; provider: Provider }> {
+  const { host, hooks } = await createHost(plugins, project, withhold)
   host.commands.add({
     name: "compact",
     description: "Replace the older part of the conversation with a summary, to save room.",
@@ -199,7 +203,7 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
     const given = project && options.projectSettings ? await options.projectSettings(project, { ask }) : []
     const own: ProjectSettings = "plugins" in given ? given : { plugins: given }
     const kept = options.plugins.filter((plugin) => !own.disable?.includes(plugin.name))
-    const { host, hooks, provider } = await setUpPlugins([...kept, ...own.plugins], project)
+    const { host, hooks, provider } = await setUpPlugins([...kept, ...own.plugins], project, options.withhold)
     return {
       host,
       hooks,
@@ -1253,7 +1257,9 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
         const found = await liveDashboard(projectId, id)
         if (found === undefined) return { status: "failed", message: `There is no live dashboard "${id}" in this workspace's .evie/evie.json now.` }
         const { project, entry } = found
-        const app = { project: project.id, folder: project.folder, dashboard: entry.id, url: entry.url, ...(entry.start !== undefined && { start: entry.start }) }
+        // Started without what a command of the project's sessions is started without.
+        const { withheld } = (built.get(project.id) ?? built.get(null)!).host
+        const app = { project: project.id, folder: project.folder, dashboard: entry.id, url: entry.url, withheld, ...(entry.start !== undefined && { start: entry.start }) }
         const opened = await dashboardApps.ensure(app, stopping.signal, how)
         return opened.ok ? { status: "ready", url: entry.url, started: opened.started } : { status: opened.status, message: opened.message, ...(opened.log !== undefined && { log: opened.log }) }
       },

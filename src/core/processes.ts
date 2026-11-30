@@ -75,28 +75,18 @@ export type Running = {
   stop(reason: "timeout" | "cancelled" | "stopped"): void
 }
 
-// The names in Evie's own environment that hold a secret of Evie's: the
-// token a client connects with, and each key a plugin says it reads
-// (`keys`), told here as the plugin is set up. A command is started without
-// them. The keys in the data folder's `.env` never reach a command, since
-// they are not put in the environment at all (see settings.ts); these are
-// the same keys given in the real environment, as when `evie serve` is
-// started from a terminal that exports them. A command's output goes to the
-// model and into the event log, so `echo $OPENROUTER_API_KEY` would put the
-// key in both.
-const withheld = new Set(["EVIE_TOKEN"])
-
-export function withholdFromCommands(names: readonly string[]): void {
-  for (const name of names) withheld.add(name)
-}
-
-// The environment a command is started with: Evie's own, PATH, HOME and the
-// owner's other variables with it, without the names above.
-export function commandEnvironment(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !withheld.has(name)))
-}
-
-export function startCommand(command: string, folder: string, outputFile: string): Running {
+// Starts a command, without the names in `withheld` in its environment:
+// those in Evie's own environment that hold a secret of Evie's, which is
+// each key a plugin says it reads and what the program that started Evie
+// names, such as the token a client connects with (a host's `withheld`).
+// The keys in the data folder's `.env` never reach a command, since they
+// are not put in the environment at all (see settings.ts); these are the
+// same keys given in the real environment, as when `evie serve` is started
+// from a terminal that exports them. A command's output goes to the model
+// and into the event log, so `echo $OPENROUTER_API_KEY` would put the key
+// in both. The rest of Evie's environment, PATH, HOME and the owner's other
+// variables with it, is passed on.
+export function startCommand(command: string, folder: string, outputFile: string, withheld: readonly string[]): Running {
   // The command gets a process group of its own, so that stopping it also
   // stops anything it started, and so that it does not end with Evie. It has
   // no input to read from, and what it prints, normally or as errors, goes
@@ -111,7 +101,7 @@ export function startCommand(command: string, folder: string, outputFile: string
   let child: ReturnType<typeof spawn>
   try {
     try {
-      child = spawn("/bin/sh", ["-c", RUNS_THEN_RECORDS, "sh", command, exitFileOf(outputFile)], { cwd: folder, env: commandEnvironment(), stdio: ["ignore", out, out], detached: true })
+      child = spawn("/bin/sh", ["-c", RUNS_THEN_RECORDS, "sh", command, exitFileOf(outputFile)], { cwd: folder, env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !withheld.includes(name))), stdio: ["ignore", out, out], detached: true })
     } finally {
       closeSync(out)
     }

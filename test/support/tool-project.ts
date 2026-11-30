@@ -7,9 +7,11 @@ import { scriptedProvider, type ScriptedReply } from "./scripted-provider.ts"
 // Starts Evie with the given tool plugins and a project holding the given
 // files. `call` has the model call one tool, and returns the text it gets
 // back, exactly as the model would read it.
-export async function toolProject(plugins: Plugin[], contents: Record<string, string> = {}) {
+// `withhold` are names in the environment that commands are started without,
+// as the program that starts Evie gives them.
+export async function toolProject(plugins: Plugin[], contents: Record<string, string> = {}, options: { withhold?: readonly string[] } = {}) {
   const script: ScriptedReply[] = []
-  const run = await startEvie([scriptedProvider(script).plugin, ...plugins])
+  const run = await startEvie([scriptedProvider(script).plugin, ...plugins], options)
   const path = (name: string) => join(run.projectFolder, name)
   for (const [name, text] of Object.entries(contents)) {
     await mkdir(join(path(name), ".."), { recursive: true })

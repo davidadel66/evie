@@ -7,7 +7,7 @@ import { ensureOwnToken, openTokens } from "../server/tokens.ts"
 import type { BuiltWebApp, WebApp } from "../server/web-app.ts"
 import { settingsEditor } from "../settings-editor.ts"
 import { loadServerSettings } from "../settings-files.ts"
-import { EXIT_CODES, fail, print, reason, STOP_FOR_GOOD, type StopSignal } from "./common.ts"
+import { EXIT_CODES, fail, print, reason, STOP_FOR_GOOD, TOKEN_SETTING, type StopSignal } from "./common.ts"
 import { RESTART, startedAgainBy, watchFromHere, WATCHED_BY } from "./restart.ts"
 
 // Removes the file that says the server is to stop for good, if it is there.
@@ -56,6 +56,8 @@ export async function serve(env: Settings, args: string[] = []) {
     dashboardsSetting: settings.dashboardsSetting,
     settingsFile: settings.file,
     settings: editor,
+    // A token in the environment the server was started with is not for its commands.
+    withhold: [TOKEN_SETTING],
     ...(settings.model !== undefined && { model: settings.model }),
     ...(settings.maxTokens !== undefined && { maxTokens: settings.maxTokens }),
     ...(settings.compaction !== undefined && { compaction: settings.compaction }),
@@ -161,7 +163,7 @@ export async function serve(env: Settings, args: string[] = []) {
 async function check(env: Settings, adding: string[]) {
   const settings = await loadSettingsFiles({ env, ...(adding.length > 0 && { adding }) }).catch(fail)
   await loadServerSettings({ env }).catch(fail)
-  await setUpPlugins(settings.plugins, null).catch(fail)
+  await setUpPlugins(settings.plugins, null, [TOKEN_SETTING]).catch(fail)
   process.exit(0)
 }
 

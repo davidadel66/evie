@@ -3,7 +3,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { homedir, tmpdir } from "node:os"
 import { openrouter, shell, web, type Plugin } from "../src/index.ts"
-import { startCommand, withholdFromCommands } from "../src/core/processes.ts"
+import { startCommand } from "../src/core/processes.ts"
 import { toolProject } from "./support/tool-project.ts"
 
 let stop: (() => Promise<void>) | undefined
@@ -172,7 +172,8 @@ test("a command is started without the keys evie's plugins read and without its 
     GH_TOKEN: "made-up-gh-token",
   })
   try {
-    const made = await toolProject([shell(), keyed, web({ env: {} }), openrouter({ env: {} })])
+    // The program that starts Evie names its token, as `evie serve` does.
+    const made = await toolProject([shell(), keyed, web({ env: {} }), openrouter({ env: {} })], {}, { withhold: ["EVIE_TOKEN"] })
     stop = made.run.stop
 
     const shown = 'echo "[$OPENROUTER_API_KEY][$BRAVE_API_KEY][$MADE_UP_API_KEY][$EVIE_TOKEN]"; echo "[$MADE_UP_ORDINARY][$GH_TOKEN][${PATH:+a path}][$HOME]"'
@@ -189,15 +190,14 @@ test("every command evie starts, a background job's and a dashboard's too, is st
   const restore = inEnvironment({ MADE_UP_API_KEY: "made-up-plugin-key", MADE_UP_OTHER_KEY: "made-up-other-key", EVIE_TOKEN: "made-up-token", MADE_UP_ORDINARY: "an ordinary value" })
   try {
     // The one place a command is started from, by the shell tool and by the
-    // dashboards alike, once the names of the keys have been told to it.
-    withholdFromCommands(["MADE_UP_OTHER_KEY"])
+    // dashboards alike, each giving the names its host withholds.
     const output = join(folder, "printed.log")
-    const running = startCommand('echo "[$MADE_UP_OTHER_KEY][$EVIE_TOKEN][$MADE_UP_ORDINARY][${PATH:+a path}]"', folder, output)
+    const running = startCommand('echo "[$MADE_UP_OTHER_KEY][$EVIE_TOKEN][$MADE_UP_ORDINARY][${PATH:+a path}]"', folder, output, ["MADE_UP_OTHER_KEY", "EVIE_TOKEN"])
     expect(await running.ended).toMatchObject({ how: "exited", status: 0 })
     expect(await readFile(output, "utf8")).toBe("[][][an ordinary value][a path]\n")
 
     const keyed: Plugin = { name: "keyed", keys: [{ name: "MADE_UP_API_KEY", about: "A stand-in for a key a plugin reads." }], setup() {} }
-    const made = await toolProject([shell(), keyed])
+    const made = await toolProject([shell(), keyed], {}, { withhold: ["EVIE_TOKEN"] })
     stop = made.run.stop
     const started = await made.call("shell", { command: 'echo "[$MADE_UP_API_KEY][$EVIE_TOKEN][$MADE_UP_ORDINARY]"', background: true })
     const printedTo = /its output is being written to (\S+)\.\n/.exec(started)![1]!
