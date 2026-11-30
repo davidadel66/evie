@@ -106,6 +106,22 @@ test("a file kept only as it is says nothing of Accept-Encoding, and still has a
   expect([again.status, again.headers.get("cache-control"), await again.text()]).toEqual([304, "no-cache", ""])
 })
 
+test("a route given headers of its own sends them with the file, and with a 304, beside those every file has", async () => {
+  const file = await variantsOf(script, "text/html;charset=utf-8")
+  const more = { "Content-Security-Policy": "default-src 'self'", "X-Content-Type-Options": "nosniff" }
+  const asked = (headers: Record<string, string>) => fileRoute(file, "no-cache", more)(new Request("http://evie.test/", { headers }))
+  const sent = (answer: Response) => Object.fromEntries(["content-security-policy", "x-content-type-options", "cache-control", "vary"].map((name) => [name, answer.headers.get(name)]))
+  const all = { "content-security-policy": "default-src 'self'", "x-content-type-options": "nosniff", "cache-control": "no-cache", vary: "Accept-Encoding" }
+
+  const first = asked({ "Accept-Encoding": "br" })
+  const again = asked({ "Accept-Encoding": "br", "If-None-Match": first.headers.get("etag")! })
+
+  expect([first.status, first.headers.get("content-type"), first.headers.get("content-encoding"), sent(first)]).toEqual([200, "text/html;charset=utf-8", "br", all])
+  expect([again.status, await again.text(), sent(again)]).toEqual([304, "", all])
+  // A route given none sends none.
+  expect((await ask(file)).headers.get("content-security-policy")).toBeNull()
+})
+
 test("a file's ETag changes with its contents", async () => {
   const one = await ask(await variantsOf(script, SCRIPT))
   const changed = script.slice()
