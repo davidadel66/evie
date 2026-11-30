@@ -600,6 +600,111 @@ test("a command that looks harmless but writes a file or runs a program is not t
   expect(ran).toHaveLength(3)
 })
 
+test("an option that runs a program or writes a file makes a command more than a look, however the option is written", async () => {
+  const { attempt, ran } = await start({ mode: "read-only" })
+  const more = [
+    // sort hands its temporary files to a program of the caller's choosing.
+    "sort --compress-program=./script big.txt",
+    "sort --compress-prog ./script big.txt",
+    "sort -S 1k --co=./script big.txt",
+    // A long option may be cut short, and any option quoted or escaped.
+    "sort --out=out.txt in.txt",
+    "sort --o=out.txt in.txt",
+    "sort '-o' out.txt in.txt",
+    'sort "--output=out.txt" in.txt',
+    "sort \\-o out.txt in.txt",
+    "git diff '--output=changes.txt'",
+    'git log "--output=log.txt"',
+    "rg '--pre' ./script pattern",
+    "tree '-o' listing.txt",
+    "date --s=tomorrow",
+    // Others on the list with such an option.
+    "rg --hostname-bin ./script pattern",
+    "rg --hostname-bin=./script pattern",
+    "tree -R -L 1",
+    "tree -aR -L 2",
+    "file -C -m magic",
+    "file --compile -m magic",
+    "file --comp -m magic",
+    // env can run another program than the one named after it, and time can write a file.
+    'env -S"touch made" ls',
+    "env -Stouch ls",
+    "env --split-string=touch ls",
+    "env -P./bin ls",
+    "time --output=out.txt ls",
+    "time -oout.txt ls",
+  ]
+  for (const command of more) expect(`${command} => ${await attempt(shell(command))}`).toStartWith(`${command} => Not allowed`)
+  expect(ran).toEqual([])
+
+  const looks = [
+    "sort -n -k2 names.txt",
+    "sort --numeric-sort --reverse --unique names.txt",
+    "sort -c names.txt",
+    "sort --check names.txt",
+    "sort -t ',' -k 3 'my names.txt'",
+    "tree -L 2 -a",
+    "tree --noreport --dirsfirst src",
+    "file -b README.md",
+    "file --mime-type README.md",
+    "date -u +%s",
+    "date '+%Y-%m-%d'",
+    'date -d "-1 day" +%F',
+    "rg --no-heading -n 'TODO|FIXME' src",
+    "rg -e '--verbose' src",
+    "git log --oneline -5 --grep='--output'",
+    "git diff --stat",
+    "git show --stat HEAD",
+    "time ls",
+    "time -p ls",
+    "nice -n 5 ls",
+    "env -i ls",
+    "ls -la",
+    "du -sh src",
+  ]
+  for (const command of looks) expect(`${command} => ${await attempt(shell(command))}`).toBe(`${command} => done`)
+  expect(ran).toHaveLength(looks.length)
+})
+
+test("a program that can run another or write a file by an option of its own is never treated as only looking, whatever it is given", async () => {
+  const { attempt, ran } = await start({ mode: "read-only" })
+  const never = [
+    "find . -name '*.ts'",
+    "find . -exec rm {} +",
+    "find . -delete",
+    "find . -fprint out.txt",
+    "sed -n 1,5p notes.md",
+    "sed -i s/a/b/ notes.md",
+    "sed -n 'w out.txt' notes.md",
+    "awk '{ print $1 }' names.txt",
+    "awk 'BEGIN { system(\"touch made\") }'",
+    "awk '{ print > \"out.txt\" }' in.txt",
+    "ls | xargs rm",
+    "ls | tee out.txt",
+    "less notes.md",
+    "man ls",
+    "env",
+    "env X=1 ls",
+    "fd -x rm",
+    "tar czf a.tgz src",
+    "tar tf a.tgz",
+    "zip -r a.zip src",
+    "git -c core.pager=./script log",
+    "git --config-env=core.pager=X log",
+    "git --exec-path=./bin status",
+    "git -p log",
+    "git rebase --exec ./script HEAD~1",
+    "git grep -O./script TODO",
+    "git difftool",
+    "git config core.pager ./script",
+    "git status --output=x",
+    "git show --output=x",
+    "git log -p --ext-diff",
+  ]
+  for (const command of never) expect(`${command} => ${await attempt(shell(command))}`).toStartWith(`${command} => Not allowed`)
+  expect(ran).toEqual([])
+})
+
 test("in auto mode a command that sends, publishes, deploys or changes the system runs without asking", async () => {
   const { attempt, asked, ran } = await start({ mode: "auto" })
   const commands = [

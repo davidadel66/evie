@@ -39,6 +39,11 @@ export function partsOf(command: string, keep?: (line: string) => boolean): stri
 // Words that run the command after them, and brackets that group commands.
 // They are looked past, with their options, to find the command itself.
 const LOOKED_PAST = ["then", "do", "else", "elif", "if", "while", "until", "!", "time", "nohup", "exec", "command", "builtin", "env", "nice", "(", "{"]
+// Those of them whose own options can do more than run the command after
+// them: `env -S` and `env -P` run another program than the one named, and
+// where `time` is a program, `time -o` writes a file. Each is listed with
+// the one option of its own that is known to do nothing of the kind.
+const OPTIONS_DO_MORE: Record<string, string | undefined> = { env: "-i", time: "-p" }
 const isAssignment = (word: string) => /^\w+=/.test(word)
 // git's own options that take a value as the next word.
 const GIT_TAKES_VALUE = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"]
@@ -59,8 +64,12 @@ export function plainWords(part: string): { words: string[]; altered: boolean; b
       altered = true
       words = words.slice(1)
     } else if (LOOKED_PAST.includes(words[0]!)) {
+      const harmless = OPTIONS_DO_MORE[words[0]!]
       words = words.slice(1)
-      while (words.length > 0 && (words[0]!.startsWith("-") || /^\d+$/.test(words[0]!))) words = words.slice(1)
+      while (words.length > 0 && (words[0]!.startsWith("-") || /^\d+$/.test(words[0]!))) {
+        if (harmless !== undefined && words[0] !== harmless) altered = true
+        words = words.slice(1)
+      }
     } else break
   }
   const byPath = words[0]?.includes("/") ?? false
@@ -102,12 +111,19 @@ export function startOf(part: string): string | undefined {
 }
 
 // Commands that only look, and for some, the options that make them do more:
-// write a file, change a setting, or run another program.
+// write a file, change a setting, or run another program. A long option can
+// be cut short where the program takes it so, as `--out` for sort's
+// `--output`, so each is matched from as few letters as tell it apart.
+//   tree  -o writes its listing to a file, and -R one into each folder
+//   file  -C (--compile) writes a compiled copy of a magic file
+//   date  -s (--set) sets the clock
+//   rg    --pre runs a program on each file, and --hostname-bin one for a name
+//   sort  -o (--output) writes a file, and --compress-program runs a program
 const READ_ONLY: Record<string, RegExp | undefined> = {
   ls: undefined, cat: undefined, head: undefined, tail: undefined, wc: undefined, pwd: undefined, echo: undefined,
-  cd: undefined, which: undefined, whoami: undefined, tree: /^-[a-zA-Z]*o/, file: undefined, stat: undefined,
-  du: undefined, df: undefined, date: /^(-[a-zA-Z]*s|--set)/, rg: /^--pre/, grep: undefined,
-  sort: /^(-[a-zA-Z]*o|--output)/, uniq: undefined, cut: undefined, diff: undefined, basename: undefined,
+  cd: undefined, which: undefined, whoami: undefined, tree: /^-[a-zA-Z]*[oR]/, file: /^(-[a-zA-Z0-9]*C|--co)/, stat: undefined,
+  du: undefined, df: undefined, date: /^(-[a-zA-Z]*s|--s)/, rg: /^--(pre|hostname-bin)/, grep: undefined,
+  sort: /^(-[a-zA-Z]*o|--o|--co)/, uniq: undefined, cut: undefined, diff: undefined, basename: undefined,
   dirname: undefined, realpath: undefined, true: undefined,
   "git status": /^--output/, "git diff": /^(--output|--ext-diff)/, "git log": /^(--output|--ext-diff)/,
   "git show": /^(--output|--ext-diff)/, "git rev-parse": undefined, "git ls-files": undefined, "git blame": undefined,
@@ -119,8 +135,9 @@ const READ_ONLY: Record<string, RegExp | undefined> = {
 // makes it more than that. `find` and `git branch` are left out, because
 // they can also delete.
 export function isReadOnly(part: string): boolean {
+  const { text, unquote } = setQuotesAside(part)
   // Sending output nowhere, or errors to where the output goes, writes no file.
-  const bare = setQuotesAside(part).text.replace(/\d*>&\d+/g, " ").replace(/(\d*|&)>\s*\/dev\/null(?=\s|$)/g, " ")
+  const bare = text.replace(/\d*>&\d+/g, " ").replace(/(\d*|&)>\s*\/dev\/null(?=\s|$)/g, " ")
   if (/[<>]|\$\(|`/.test(bare)) return false
   const { words, altered, byPath } = plainWords(bare)
   // Nothing but `NAME=value`: a variable is set and no command is run.
@@ -132,7 +149,9 @@ export function isReadOnly(part: string): boolean {
   const name = first === "git" ? `git ${second}` : first
   if (!Object.hasOwn(READ_ONLY, name)) return false
   const doesMore = READ_ONLY[name]
-  const rest = words.slice(first === "git" ? 2 : 1)
+  // Each word is read as the program is handed it, with its quotes and
+  // backslashes taken off: `sort '-o' out` and `sort \-o out` write a file too.
+  const rest = words.slice(first === "git" ? 2 : 1).map((word) => unquote(word).replace(/["'\\]/g, ""))
   if (doesMore && rest.some((word) => doesMore.test(word))) return false
   // `uniq in out` writes its second file.
   if (name === "uniq" && rest.filter((word) => !word.startsWith("-")).length > 1) return false
