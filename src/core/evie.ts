@@ -1,4 +1,4 @@
-import { mkdir, rm } from "node:fs/promises"
+import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join, relative, sep } from "node:path"
 import { createTurnChanges, readBranch, readBranchSides, readUncommitted, readUncommittedSides } from "./changes.ts"
@@ -19,7 +19,7 @@ import { listProjectFiles } from "./project-files.ts"
 import { readUsage } from "./usage.ts"
 import { readProjectInstructions, writeProjectInstructions } from "./instructions.ts"
 import { countStorage, deleteStorage, listStorage, readStorage, storageFileAt } from "./storage.ts"
-import { openStore } from "./store.ts"
+import { makeDataFolder, openStore } from "./store.ts"
 import { createSummaries, nameOf } from "./summaries.ts"
 import { MESSAGE_LIMIT, MESSAGE_TOO_LONG, PAGE_BYTES, type Ask, type Children, type Commands, type Core, type EvieEvent, type Host, type JobRecord, type JobWork, type Plugin, type Project, type ProjectSettings, type Provider, type SettingsEditor } from "./types.ts"
 
@@ -238,7 +238,7 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
   await scopeFor(null, async () => null)
 
   const home = dataFolder(options.env)
-  await mkdir(home, { recursive: true })
+  await makeDataFolder(home)
   const db = openStore(join(home, "evie.db"))
   const log = createEventLog(db)
   const inbox = createInbox(db)

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { mkdtemp, realpath, rm } from "node:fs/promises"
+import { chmod, mkdtemp, realpath, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createEventLog } from "../src/core/log.ts"
@@ -38,6 +38,19 @@ test("a data folder from before versions were recorded is adopted, and its proje
   const opened = await run.evie.send({ type: "open_session", folder })
 
   expect(opened.project?.id).toBe("kept-project")
+})
+
+test("a data folder evie makes is the owner's alone to read, since it holds every conversation, and one that is there keeps the mode it has", async () => {
+  const made = join(await tempFolder("evie-homes-"), "made")
+  const run = await startEvie([scriptedProvider([]).plugin], { home: made })
+  cleanups.push(run.stop)
+  expect((await stat(made)).mode & 0o777).toBe(0o700)
+
+  const there = await tempFolder("evie-home-")
+  await chmod(there, 0o750)
+  const again = await startEvie([scriptedProvider([]).plugin], { home: there })
+  cleanups.push(again.stop)
+  expect((await stat(there)).mode & 0o777).toBe(0o750)
 })
 
 test("a data folder written by a newer Evie is refused", async () => {
