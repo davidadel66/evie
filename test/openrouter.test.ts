@@ -27,6 +27,8 @@ const usage = (reason: string) =>
     choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: reason }],
     usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
   })
+// One piece of a tool call, which arrives in several that share an index.
+const piece = (index: number, call: object) => data({ choices: [{ index: 0, delta: { tool_calls: [{ index, ...call }] }, finish_reason: null }] })
 const ok = (...lines: string[]): FakeResponse => ({ status: 200, body: sse(...lines) })
 const failure = (status: number, message: string, headers?: Record<string, string>): FakeResponse => ({
   status,
@@ -73,8 +75,6 @@ test("tools are described to the model in OpenRouter's function format", async (
 })
 
 test("the pieces of each tool call are joined by their index into complete calls", async () => {
-  const piece = (index: number, call: object) =>
-    data({ choices: [{ index: 0, delta: { tool_calls: [{ index, ...call }] }, finish_reason: null }] })
   const { chunks } = await ask([
     ok(
       text("Let me look."),
@@ -131,6 +131,13 @@ test("a request that fails with a server error is retried, waiting longer each t
   expect(calls).toHaveLength(3)
   expect(waits).toEqual([1000, 2000])
   expect(chunks.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
+})
+
+test("a request that took too long to arrive is retried, like any other passing fault", async () => {
+  const { chunks, calls } = await ask([failure(408, "Request timed out"), ok(text("Hello"), usage("stop"), DONE)])
+
+  expect(calls).toHaveLength(2)
+  expect(chunks[0]).toEqual({ type: "text", text: "Hello" })
 })
 
 test("a request that cannot reach OpenRouter is retried", async () => {
@@ -236,17 +243,17 @@ test("a reply that keeps failing before any of it arrives is given up on after t
 })
 
 // Seen on 2026-11-27: a reply ended with "error" as its reason and no error beside it.
-test("a reply that ends saying only that there was an error is asked for again, and reported as a failure when it keeps happening", async () => {
-  const failedUpstream = finish("error")
-  const { chunks, calls } = await ask([ok(failedUpstream), ok(text("Hello"), usage("stop"), DONE)])
+test("a reply that ends saying only that there was an error is asked for again, and after text has arrived it is a failure", async () => {
+  const endedAsError = finish("error")
+  const { chunks, calls } = await ask([ok(endedAsError), ok(text("Hello"), usage("stop"), DONE)])
 
   expect(calls).toHaveLength(2)
   expect(chunks[0]).toEqual({ type: "text", text: "Hello" })
 
-  const again = await ask([ok(text("Hel"), failedUpstream)])
+  const afterText = await ask([ok(text("Hel"), endedAsError)])
 
-  expect(again.calls).toHaveLength(1)
-  expect(again.chunks.at(-1)).toEqual({ type: "finish", reason: "error", error: "OpenRouter could not finish the reply: the model's provider failed and gave no reason." })
+  expect(afterText.calls).toHaveLength(1)
+  expect(afterText.chunks.at(-1)).toEqual({ type: "finish", reason: "error", error: "OpenRouter could not finish the reply: the model's provider failed and gave no reason." })
 })
 
 test("a reply that stops without having started is asked for again", async () => {
@@ -257,11 +264,9 @@ test("a reply that stops without having started is asked for again", async () =>
 })
 
 test("a reply that breaks off part way through a tool call is asked for again, and only the whole call is passed on", async () => {
-  const piece = (id: string | undefined, name: string | undefined, args: string) =>
-    data({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...(id && { id }), function: { ...(name && { name }), arguments: args } }] }, finish_reason: null }] })
   const { chunks, calls } = await ask([
-    ok(piece("call_1", "read", '{"pa')),
-    ok(piece("call_2", "read", '{"path":'), piece(undefined, undefined, '"a.txt"}'), usage("tool_calls"), DONE),
+    ok(piece(0, { id: "call_1", function: { name: "read", arguments: '{"pa' } })),
+    ok(piece(0, { id: "call_2", function: { name: "read", arguments: '{"path":' } }), piece(0, { function: { arguments: '"a.txt"}' } }), usage("tool_calls"), DONE),
   ])
 
   expect(calls).toHaveLength(2)

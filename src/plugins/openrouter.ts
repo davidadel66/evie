@@ -171,14 +171,13 @@ export function createOpenRouterProvider(options: OpenRouterOptions): Provider {
         } catch (cause) {
           if (signal.aborted) break
           problem = failed(`OpenRouter could not be reached: ${cause instanceof Error ? cause.message : String(cause)}`)
-          delay = 1000 * 2 ** attempt
+          delay = waitBefore(attempt)
           continue
         }
         if (!response.ok) {
           problem = failed(`OpenRouter could not answer (${response.status}): ${await errorMessage(response)}`, response.status)
-          const retryable = response.status === 429 || response.status >= 500
-          if (!retryable) break
-          delay = retryAfter(response) ?? 1000 * 2 ** attempt
+          if (refusedForItself(response.status)) break
+          delay = retryAfter(response) ?? waitBefore(attempt)
           continue
         }
 
@@ -199,10 +198,12 @@ export function createOpenRouterProvider(options: OpenRouterOptions): Provider {
           break
         }
         if (!sendAgain) return
-        delay = 1000 * 2 ** attempt
+        delay = waitBefore(attempt)
       }
 
-      yield signal.aborted || !problem ? failed("The request was cancelled.") : problem
+      if (signal.aborted) yield failed("The request was cancelled.")
+      else if (problem) yield problem
+      else throw new Error("A request ended with neither a reply nor a failure.")
     },
   }
 }
@@ -326,6 +327,15 @@ function callWrittenAsText(text: string): boolean {
 type Again = { type: "again"; failure: Chunk }
 const again = (failure: Chunk): Again => ({ type: "again", failure })
 
+// Whether a request was refused for what is in it, and would be refused
+// again: a 4xx, other than one that says to wait (429) or that the request
+// took too long to arrive (408). Anything else is a passing fault, a code
+// that is missing or is not a number included.
+const refusedForItself = (status: number) => status >= 400 && status < 500 && status !== 408 && status !== 429
+
+// How long to wait before a request is sent again: longer each time.
+const waitBefore = (attempt: number) => 1000 * 2 ** attempt
+
 async function* readReply(response: Response, signal: AbortSignal): AsyncGenerator<Chunk | Again> {
   // A tool call arrives in pieces that share an index. The first piece has
   // its id and name; later pieces add to its arguments.
@@ -353,10 +363,7 @@ async function* readReply(response: Response, signal: AbortSignal): AsyncGenerat
       const code = chunk.error.code ?? "unknown"
       const status = Number(chunk.error.code)
       const failure = failed(`OpenRouter could not finish the reply (${code}): ${chunk.error.message ?? "no reason given"}`, status)
-      // A request refused for what is in it would be refused again. A code
-      // that is not a number, or is missing, is taken for a passing fault.
-      const refusedForItself = status >= 400 && status < 500 && status !== 408 && status !== 429
-      yield refusedForItself ? failure : again(failure)
+      yield refusedForItself(status) ? failure : again(failure)
       return
     }
     const choice = chunk.choices?.[0]
