@@ -29,7 +29,11 @@ import { sizeWords } from "./workspace.ts"
 // kept there as new text comes; one who has scrolled up is left where they
 // are, and offered a way back down. `folder` is its project's, when known,
 // which the work log names the project's files from.
-export function Conversation({ connection, session, folder }: { connection: Connection; session: string; folder?: string | undefined }) {
+//
+// It is drawn again only when it is given another session or folder, and
+// not each time what shows it is: the page's list of sessions changes with
+// every event of any session, and the header above this is drawn from it.
+export const Conversation = memo(function Conversation({ connection, session, folder }: { connection: Connection; session: string; folder?: string | undefined }) {
   const [opened, setOpened] = useState<{ session: string; conversation: Opened; changes: Changes }>()
   useEffect(() => {
     const held = holdConversation(connection, session)
@@ -42,7 +46,7 @@ export function Conversation({ connection, session, folder }: { connection: Conn
   }, [connection, session])
   if (opened?.session !== session) return null
   return <Reading key={session} conversation={opened.conversation} changes={opened.changes} folder={folder} />
-}
+})
 
 // How near the bottom, in pixels, counts as at the bottom, so that a
 // reply's last line wrapping does not count as scrolling up.
@@ -262,8 +266,9 @@ const noChanges = { subscribe: () => () => {}, state: () => NONE_LISTED }
 // message shows as the owner's, and a question asked as the session opens,
 // such as whether to trust its project, is answered in place. Once its
 // conversation has been read, the page moves to the session, or does what
-// `moved` says instead, as a workspace's side chat does.
-export function Draft({
+// `moved` says instead, as a workspace's side chat does. Like a
+// conversation, it is drawn again only when what it is given changes.
+export const Draft = memo(function Draft({
   connection,
   sessions,
   project,
@@ -283,7 +288,7 @@ export function Draft({
   }, [connection, sessions, key])
   if (opened?.key !== key) return null
   return <Drafting key={key} draft={opened.draft} moved={moved ?? ((session) => location.replace(addressOf({ session })))} inProject={project !== null} />
-}
+})
 
 function Drafting({ draft, moved, inProject }: { draft: OpenedDraft; moved(session: string): void; inProject: boolean }) {
   const state = useSyncExternalStore(draft.subscribe, draft.state)
