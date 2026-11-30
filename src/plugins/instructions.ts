@@ -42,7 +42,8 @@ export function instructions(options: InstructionsOptions = {}): Plugin {
         const have = (file: Instructions) =>
           `The contents of ${file.path} are given here ${file.cut ? "up to a size limit" : "in full"}, so you already have them: do not read that file to find them.`
 
-        const fromOwner = await readInstructions(ownInstructionsFile(home))
+        // The owner's own file is theirs to keep where they like, so a link is followed.
+        const fromOwner = await readInstructions(ownInstructionsFile(home), null)
         if (fromOwner) {
           sections.push(`# Instructions from the owner\n\nThe owner wrote these for every project. Follow them. ${have(fromOwner)}\n\n${fromOwner.text}`)
         }
@@ -53,7 +54,7 @@ export function instructions(options: InstructionsOptions = {}): Plugin {
             sections.push(`# Instructions for this project\n\nThese were written for this project. Follow them. ${have(used)}\n\n${used.text}`)
           }
           const file = notesPath(host.project.folder, home)
-          const notes = file === undefined ? undefined : await readInstructions(file)
+          const notes = file === undefined ? undefined : await readInstructions(file, host.project.folder)
           if (notes) {
             sections.push(`# The owner's notes for this project\n\nThe owner wrote these for this project alone, in evie. Follow them; where they differ from the project's own instructions, the notes win. ${have(notes)}\n\n${notes.text}`)
           }
