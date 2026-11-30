@@ -450,7 +450,7 @@ function heredocEnd(text: string, start: number): { word: string; end: number } 
       if (char === quote) quote = undefined
       else if (char === "\\" && quote === '"' && '$`"\\'.includes(text[at + 1] ?? "")) word += text[++at]
       else word += char
-    } else if (/[\s;&|()<>]/.test(char)) break
+    } else if (/[\s;&|()<>`]/.test(char)) break
     else if (char === "'" || char === '"') quote = char
     else if (char === "\\" && text[at + 1] !== undefined && text[at + 1] !== "\n") word += text[++at]
     else word += char
@@ -464,14 +464,31 @@ function heredocEnd(text: string, start: number): { word: string; end: number } 
 // heredoc with no end line runs to the end, as the shell reads it. A heredoc
 // inside `"$(…)"`, as a commit message is often written, counts too.
 //
+// Only what the shell reads as a heredoc is one. Everything after a `<<`
+// taken for one by mistake would be hidden as its text, so a `<<` counts
+// only where a command can stand: not in sums (`$((1<<2))`, `((…))`,
+// `$[…]`), where it moves bits, and not in `${…}`, where it is part of a
+// value. A heredoc started inside `$(…)` or backticks that end before the
+// line does has no text. And once a `$'…'` is met that shells end at
+// different places, nothing after it is taken for a heredoc.
+//
 // `keep` is given each line that starts heredocs, and keeps their text when
 // it says so, as the guard does for a heredoc a shell reads as commands.
 export function withoutHeredocs(command: string, keep: (line: string) => boolean = () => false): string {
   if (!command.includes("<<")) return command
   let out = ""
-  const waiting: { word: string; tabs: boolean }[] = []
-  // What is open where the text has got to: quotes, and `$(` inside double quotes or out of them.
-  const open: ("'" | '"' | "$(")[] = []
+  // The heredocs started on this line, each with how much was open where it started.
+  const waiting: { word: string; tabs: boolean; depth: number }[] = []
+  // What is open where the text has got to. Quotes; `$(`, with `<(` and
+  // `>(`, and backticks, inside which a command can stand; and what a `<<`
+  // is no heredoc inside, each by what ends it: `}` for `${`, `]` for `$[`,
+  // `))` for `$((` and `((`, and `)` or `]` for a bracket inside one of those.
+  const open: ("'" | '"' | "$(" | "`" | "}" | "]" | "))" | ")")[] = []
+  // A heredoc started inside something that has now ended has no text to come.
+  const ended = () => {
+    while (waiting.length > 0 && waiting.at(-1)!.depth > open.length) waiting.pop()
+  }
+  let unsure = false
   for (let at = 0; at < command.length; at += 1) {
     const char = command[at]!
     const inside = open.at(-1)
@@ -481,17 +498,57 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
       out += command.slice(at, at + 2)
       at += 1
       continue
+    } else if (char === "`") {
+      // A backtick ends the nearest one open, whatever was opened after it.
+      const started = open.lastIndexOf("`")
+      if (started === -1) open.push("`")
+      else open.length = started
+      ended()
+    } else if (command.startsWith("$((", at)) {
+      open.push("))")
+      out += "$(("
+      at += 2
+      continue
     } else if (command.startsWith("$(", at)) {
       open.push("$(")
       out += "$("
       at += 1
       continue
+    } else if (command.startsWith("${", at) || command.startsWith("$[", at)) {
+      open.push(command[at + 1] === "{" ? "}" : "]")
+      out += command.slice(at, at + 2)
+      at += 1
+      continue
     } else if (inside === '"') {
       if (char === '"') open.pop()
     } else if (char === "'" || char === '"') {
+      // `$'…'` ends at the first `'` with no backslash before it in bash,
+      // and at the first `'` in other shells.
+      if (char === "'" && command[at - 1] === "$" && command[command.indexOf("'", at + 1) - 1] === "\\") unsure = true
       open.push(char)
     } else if (char === ")" && inside === "$(") {
       open.pop()
+      ended()
+    } else if (inside === "))" && command.startsWith("))", at)) {
+      open.pop()
+      out += "))"
+      at += 1
+      continue
+    } else if (char === inside) {
+      // The `}`, `]` or `)` that ends what is open.
+      open.pop()
+    } else if (command.startsWith("((", at)) {
+      open.push("))")
+      out += "(("
+      at += 1
+      continue
+    } else if ((char === "<" || char === ">") && command[at + 1] === "(") {
+      open.push("$(")
+      out += command.slice(at, at + 2)
+      at += 1
+      continue
+    } else if ((char === "(" && (inside === "))" || inside === ")")) || (char === "[" && inside === "]")) {
+      open.push(char === "(" ? ")" : "]")
     } else if (char === "#" && (at === 0 || /[\s;&|()]/.test(command[at - 1]!))) {
       // A comment runs to the end of its line.
       const end = command.indexOf("\n", at)
@@ -503,11 +560,11 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
       out += "<<<"
       at += 2
       continue
-    } else if (command.startsWith("<<", at)) {
+    } else if (command.startsWith("<<", at) && !unsure && (inside === undefined || inside === "$(" || inside === "`")) {
       const tabs = command[at + 2] === "-"
       const found = heredocEnd(command, at + (tabs ? 3 : 2))
       if (found !== undefined) {
-        waiting.push({ word: found.word, tabs })
+        waiting.push({ word: found.word, tabs, depth: open.length })
         out += command.slice(at, found.end)
         at = found.end - 1
         continue

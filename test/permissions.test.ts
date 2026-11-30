@@ -1123,6 +1123,22 @@ test("the text of a heredoc is data and never judged as commands, however its en
   expect(manual.asked[0]?.choices[1]).toBe('Always in this project: allow commands that start with "gh pr create"')
 })
 
+test("a `<<` that the shell does not start a heredoc with hides nothing after it from the rules", async () => {
+  expect(partsOf("echo $((1<<2))\ngit push origin main")).toEqual(["echo $((1<<2))", "git push origin main"])
+  expect(partsOf("echo ${x:-a<<EOF}\ngit push origin main\nEOF")).toEqual(["echo ${x:-a<<EOF}", "git push origin main", "EOF"])
+  expect(partsOf("echo $(cat <<EOF)\ngit push origin main\nEOF")).toEqual(["echo $(cat <<EOF)", "git push origin main", "EOF", "cat <<EOF"])
+  // A heredoc after sums or braces that have ended is one, and so is one whose text is inside `$(…)`.
+  expect(partsOf("echo $((1<<2)) ${x:-y} && cat <<EOF\ngit push origin main\nEOF\nls")).toEqual(["echo $((1<<2)) ${x:-y}", "cat <<EOF", "ls"])
+  expect(partsOf("echo $(cat <<EOF\ngit push origin main\nEOF\n) && ls")).toEqual(["echo $(cat <<EOF", ")", "ls", "cat <<EOF"])
+
+  const { attempt, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+  for (const start of ["echo $((1<<2))", "(( x = 1 << 2 ))", "echo $[1<<2]", "echo ${x:-a<<EOF}", "echo $(cat <<EOF)", "echo `cat <<EOF`"]) {
+    const command = `${start}\ngit push origin main\nEOF`
+    expect(`${command} => ${await attempt(shell(command))}`).toStartWith(`${command} => Not allowed: one of the owner's rules denies this.`)
+  }
+  expect(ran).toEqual([])
+})
+
 test("in auto mode any command runs without asking inside the project and the temp folder, and so do the tools", async () => {
   const { attempt, asked } = await start({ mode: "auto" })
   const commands = [

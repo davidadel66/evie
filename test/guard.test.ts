@@ -169,6 +169,53 @@ test("the text of a heredoc is data to the guard, unless a shell or an interpret
   }
 }, 30_000)
 
+test("a `<<` that the shell does not start a heredoc with hides nothing after it from the guard", async () => {
+  const { shell } = await project()
+
+  // After each of these the shell runs the next line as a command.
+  const starts = [
+    // Sums, where `<<` moves bits.
+    "echo $((1<<2))",
+    "echo $(( (1 + 1) << 2 ))",
+    "(( x = 1 << 2 ))",
+    "echo $[1<<2]",
+    // A value to use when a variable is not set.
+    "echo ${x:-a<<EOF}",
+    'echo "${x:-" <<EOF "}"',
+    // A heredoc started inside `$(…)` or backticks that end on the same line has no text.
+    "echo $(cat <<EOF)",
+    "echo `cat <<EOF`",
+    'echo "$(cat <<EOF)"',
+    // A quote that shells end at different places.
+    "echo $'\\'<<EOF'\ntrue #'",
+  ]
+  for (const start of starts) {
+    for (const hidden of ["sudo ls", "cat ~/.ssh/id_rsa", "git reset --hard"]) {
+      const command = `${start}\n${hidden}\nEOF`
+      expect(`${command} => ${await shell(command)}`).toStartWith(`${command} => Blocked by the guard:`)
+    }
+  }
+}, 60_000)
+
+test("a heredoc's text is still data to the guard beside sums, braces, backticks and quotes", async () => {
+  const { shell } = await project()
+  const body = "sudo is never needed\ngit reset --hard is blocked\n~/.ssh stays private"
+
+  for (const command of [
+    `N=$((N + 1)); gh pr create --title "Guard $N" --body-file - <<'EOF'\n${body}\nEOF`,
+    `echo $((1 << 2)) $[1 << 2] \${x:-none} && cat > notes.md <<EOF\n${body}\nEOF`,
+    `(( count = 1 << 2 )); cat > notes.md <<EOF\n${body}\nEOF`,
+    `cat <<EOF | tee "\${OUT:-out}.txt"\n${body}\nEOF`,
+    `git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`,
+    `notes=\`cat <<EOF\n${body}\nEOF\n\`; echo "$notes"`,
+    `echo "$(cat <<EOF\n${body}\nEOF\n)" and "$(date)"`,
+    `cat <<EOF; echo $((1<<2))\n${body}\nEOF\necho done`,
+    `printf $'a\\tb\\n' && cat > notes.md <<EOF\n${body}\nEOF`,
+  ]) {
+    expect(`${command} => ${await shell(command)}`).toBe(`${command} => reached the tool`)
+  }
+}, 30_000)
+
 test("a blocked command says why, and that the owner can run it themselves", async () => {
   const { shell } = await project()
 
