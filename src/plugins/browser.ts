@@ -158,8 +158,14 @@ export function browser(options: BrowserOptions = {}): Plugin & { close(): Promi
       },
     },
     async run(input, context): Promise<ToolOutput> {
+      // A web address is matched against the owner's rules with the space
+      // around it taken off, as it is here.
       const url = typeof input.url === "string" ? input.url.trim() : ""
-      const path = typeof input.path === "string" ? input.path.trim() : ""
+      // The path is used exactly as it was given, because the checks that
+      // run before the tool judged it as given: tidied here, " /a/b.html"
+      // would be judged as a file inside the project and opened as /a/b.html.
+      const path = typeof input.path === "string" ? input.path : ""
+      if (path !== path.trim()) return refused(`\`path\` is ${JSON.stringify(path)}, which has space at its start or its end. Give the path with nothing before or after it.`)
       if (url === "" && path === "") return refused("give `url`, the address of a web page, or `path`, the path of an HTML file.")
       if (url !== "" && path !== "") return refused("give `url` or `path`, not both.")
       const width = (input.width as number | undefined) ?? DEFAULT.width

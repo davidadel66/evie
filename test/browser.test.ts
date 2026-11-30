@@ -183,6 +183,55 @@ test("a call it cannot make is refused, saying what to give instead, and keeps n
   expect(stored(run.events).some((event) => event.type === "tool_result" && (event.body.images ?? []).length > 0)).toBe(false)
 })
 
+// Evie with the browser and the permissions plugin, whose checks judge a
+// call before the tool runs.
+async function startChecked(options: Parameters<typeof permissions>[0]) {
+  const script: ScriptedReply[] = []
+  const home = await realpath(await mkdtemp(join(tmpdir(), "evie-home-")))
+  cleanups.push(() => rm(home, { recursive: true, force: true }))
+  const plugin = browser({ dataFolder: home })
+  cleanups.push(() => plugin.close())
+  const run = await startEvie([scriptedProvider(script).plugin, plugin, permissions({ ...options, dataFolder: home })], { home })
+  cleanups.push(run.stop)
+  async function screenshot(input: Record<string, unknown>) {
+    script.push({ text: [], calls: [{ name: "screenshot", input }] }, { text: ["Seen."] })
+    await say(run, "Look at it.")
+    const result = stored(run.events).findLast((event) => event.type === "tool_result")!
+    return { text: result.body.text as string, pictures: (result.body.images ?? []).map((each) => each.path) }
+  }
+  return { ...run, screenshot }
+}
+
+test("a path with space around it is refused, so that the file opened is always the one the checks before the tool judged", async () => {
+  const run = await startChecked({ mode: "read-only" })
+  const elsewhere = await realpath(await mkdtemp(join(tmpdir(), "evie-elsewhere-")))
+  cleanups.push(() => rm(elsewhere, { recursive: true, force: true }))
+  const page = join(elsewhere, "page.html")
+  await writeFile(page, "<title>Elsewhere</title>")
+
+  // Read-only mode opens no file outside the project.
+  expect((await run.screenshot({ path: page })).text).toStartWith("Not allowed: evie is in read-only mode")
+  // With a space before it, the checks take the path for one inside the
+  // project. With space after it, they judge a file of another name than
+  // the one opened, which could be a link to somewhere else.
+  await writeFile(join(run.projectFolder, "mockup.html"), "<title>Mockup</title>")
+  for (const path of [` ${page}`, "mockup.html\n"]) {
+    const { text, pictures } = await run.screenshot({ path })
+    expect(text).toBe(`No picture taken: \`path\` is ${JSON.stringify(path)}, which has space at its start or its end. Give the path with nothing before or after it.`)
+    expect(pictures).toEqual([])
+  }
+})
+
+test("a path of nothing but space is refused, and does not hide a web address from a rule about the web", async () => {
+  const page = serve(() => html("<title>Beds</title>"))
+  const run = await startChecked({ rules: [{ action: "web", effect: "deny" }] })
+
+  expect((await run.screenshot({ url: page })).text).toStartWith("Not allowed: one of the owner's rules denies this.")
+  const { text, pictures } = await run.screenshot({ url: page, path: " " })
+  expect(text).toBe('No picture taken: `path` is " ", which has space at its start or its end. Give the path with nothing before or after it.')
+  expect(pictures).toEqual([])
+})
+
 test("a folder for pictures that leads through a link elsewhere is refused, saying what to do, and nothing is written through it", async () => {
   const page = serve(() => html("<title>Beds</title>"))
   const run = await start()
