@@ -418,13 +418,8 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
         const { loop } = child(id)
         inbox.take(id)
         loop.cancel()
-        const running = jobs.list(id).filter((job) => job.status === "running")
-        for (const job of running) jobs.stop(id, job.id, "model")
-        // Told without a turn, so that it knows if it is given more work.
-        if (running.length > 0) {
-          const which = running.map((job) => `job ${job.id} (${job.title})`).join(", ")
-          loop.tell(`You were stopped, and the background jobs you had started were stopped with you: ${which}. Start one again if it is still needed.`)
-        }
+        // It is told of each, so that it knows if it is given more work.
+        jobs.stopAllIn(id, "you were stopped")
       },
       name: (id) => {
         const found = projects.subagentsOf(session).find((each) => each.id === id)

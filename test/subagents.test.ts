@@ -294,7 +294,7 @@ test("stopping a subagent stops the background commands it started, so the stop 
   const stopped = (async () => {
     while (notes(run).length < 1) await until(run, (event) => event.type === "note")
   })()
-  const inTime = await Promise.race([stopped.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000))])
+  const inTime = await Promise.race([stopped.then(() => true), Bun.sleep(5000).then(() => false)])
 
   expect(inTime).toBe(true)
   expect(notes(run)[0]).toStartWith("Background job 1 (subagent: look into it) was stopped by the owner.")
@@ -302,7 +302,7 @@ test("stopping a subagent stops the background commands it started, so the stop 
   expect(jobsOfChild.at(-1)).toBe("stopped")
   // The subagent is told, in case it is given more work later.
   const toldChild = stored(run.events).flatMap((event) => (event.session === child && event.type === "note" ? [event.body.text] : []))
-  expect(toldChild).toEqual(["You were stopped, and the background jobs you had started were stopped with you: job 1 (sleep 30). Start one again if it is still needed."])
+  expect(toldChild).toEqual(["Background job 1 (sleep 30) was stopped because you were stopped. Start it again if it is still needed."])
 })
 
 // ---- Sessions ----------------------------------------------------------------------------------------------
