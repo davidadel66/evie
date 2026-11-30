@@ -18,26 +18,43 @@ function midnight(now: number): number {
   return start.getTime()
 }
 
-type Row = { sessions: number; replies: number; input: number; output: number; cached: number; cost: number; unpriced: number }
+// One reply's counts, as its event's body gives them: each is a number, or
+// null when the reply has none of it, as an older reply has no cost.
+type Reply = { session: string; time: number; input: unknown; output: unknown; cached: unknown; cost: unknown }
+
+const number = (value: unknown) => (typeof value === "number" ? value : 0)
 
 export function readUsage(db: Database, project: string, now = Date.now()): ProjectUsage {
   const since = { today: midnight(now), week: now - 7 * DAY, month: now - 30 * DAY, all: 0 }
-  const query = db.query<Row, [string, number]>(
-    `SELECT
-       COUNT(DISTINCT event.session) AS sessions,
-       COUNT(*) AS replies,
-       COALESCE(SUM(json_extract(event.body, '$.usage.inputTokens')), 0) AS input,
-       COALESCE(SUM(json_extract(event.body, '$.usage.outputTokens')), 0) AS output,
-       COALESCE(SUM(json_extract(event.body, '$.usage.cachedTokens')), 0) AS cached,
-       COALESCE(SUM(json_extract(event.body, '$.usage.cost')), 0) AS cost,
-       COALESCE(SUM(json_extract(event.body, '$.usage.cost') IS NULL), 0) AS unpriced
-     FROM event JOIN session ON session.id = event.session
-     WHERE session.project = ? AND event.type = 'assistant_message' AND event.time >= ?
-       AND json_extract(event.body, '$.usage') IS NOT NULL`,
-  )
+  // The project's replies that carry counts are read once, and each is added
+  // to every period it falls in. Read once for each period, every reply's
+  // body, which holds all the reply said, was taken apart four times.
+  const replies = db
+    .query<Reply, [string]>(
+      `SELECT event.session AS session, event.time AS time,
+         json_extract(event.body, '$.usage.inputTokens') AS input,
+         json_extract(event.body, '$.usage.outputTokens') AS output,
+         json_extract(event.body, '$.usage.cachedTokens') AS cached,
+         json_extract(event.body, '$.usage.cost') AS cost
+       FROM session JOIN event ON event.session = session.id
+       WHERE session.project = ? AND event.type = 'assistant_message'
+         AND json_extract(event.body, '$.usage') IS NOT NULL`,
+    )
+    .all(project)
   const period = (from: number): UsagePeriod => {
-    const row = query.get(project, from)!
-    return { sessions: row.sessions, replies: row.replies, inputTokens: row.input, outputTokens: row.output, cachedTokens: row.cached, cost: row.cost, unpriced: row.unpriced }
+    const used: UsagePeriod = { sessions: 0, replies: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, cost: 0, unpriced: 0 }
+    const sessions = new Set<string>()
+    for (const reply of replies) {
+      if (reply.time < from) continue
+      sessions.add(reply.session)
+      used.replies += 1
+      used.inputTokens += number(reply.input)
+      used.outputTokens += number(reply.output)
+      used.cachedTokens += number(reply.cached)
+      used.cost += number(reply.cost)
+      if (reply.cost === null) used.unpriced += 1
+    }
+    return { ...used, sessions: sessions.size }
   }
   return { today: period(since.today), week: period(since.week), month: period(since.month), all: period(since.all) }
 }
