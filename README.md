@@ -1323,7 +1323,8 @@ Rules go in `evie.json`, and are looked at before the mode:
     by itself and with anything after it.
 
 A command line is judged one command at a time, so `git status && git push`
-is asked about for the push. A command that names a place outside the
+is asked about for the push, and so is a command run inside another, as in
+`echo $(git push)` or `cat <(git push)`. A command that names a place outside the
 project, such as `cat /etc/hosts`, counts as reaching outside it. A rule
 that denies reading or changing a file also stops a command that names it.
 

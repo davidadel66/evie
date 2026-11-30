@@ -782,6 +782,97 @@ test("a rule that denies is not got round by writing the same thing another way"
   expect(ran).toEqual([])
 })
 
+test("a command run inside another is judged as a command of its own, however deep it is and whatever is run in its place", async () => {
+  const { attempt, asked, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+
+  for (const command of [
+    "echo $(git push origin main)",
+    "echo `git push origin main`",
+    // One inside another, and one that holds another.
+    "echo $(git push origin main $(true))",
+    "echo $(echo $(git push origin main))",
+    "echo $(echo `git push origin main`)",
+    'echo "pushed: $(git push origin main $(date))"',
+    'echo "$(git push "$remote" main)"',
+    "echo $( (git push origin main) )",
+    "echo $(( $(git push origin main | wc -l) + 1 ))",
+    // A command whose output or input stands in for a file.
+    "cat <(git push origin main)",
+    "ls > >(git push origin main)",
+    "diff <(ls) <(git push origin main 2>&1)",
+    "cat <(echo $(git push origin main))",
+  ]) {
+    expect(`${command} => ${await attempt(shell(command))}`).toStartWith(`${command} => Not allowed: one of the owner's rules denies this.`)
+  }
+  expect(ran).toEqual([])
+
+  // Text in single quotes and in a heredoc is data, and sums are not commands.
+  const data = [
+    "echo '$(git push origin main)'",
+    "echo 'cat <(git push origin main)'",
+    "git commit -m 'never `git push origin main` by hand'",
+    "cat > notes.md <<'EOF'\n$(git push origin main)\ncat <(git push origin main)\nEOF",
+    "gh pr create --title Push --body-file - <<EOF\ngit push origin main $(true)\nEOF",
+    "echo $((1 + 2))",
+  ]
+  for (const command of data) expect(`${command} => ${await attempt(shell(command))}`).toBe(`${command} => done`)
+  expect(asked).toEqual([])
+})
+
+test("a rule that allows a kind of command does not carry a command run inside it, however deep", async () => {
+  const { attempt, asked, ran } = await start({ rules: [{ action: "shell", match: "ls *", effect: "allow" }] })
+
+  expect(await attempt(shell("ls $(pwd)"))).toBe("done")
+  for (const command of ["ls $(touch made)", "ls $(touch made $(true))", "ls <(touch made)", "ls $(echo <(touch made))"]) {
+    expect(`${command} => ${await attempt(shell(command), NO)}`).toStartWith(`${command} => The owner said no to this.`)
+  }
+  expect(asked).toHaveLength(4)
+  expect(ran).toEqual(["shell ls $(pwd)"])
+})
+
+test("each command run inside another is one of a line's commands, in the order they start", () => {
+  expect(partsOf("echo $(git push origin main $(true))")).toEqual(["echo $(git push origin main $(true))", "git push origin main $(true)", "true"])
+  expect(partsOf("diff <(ls a) <(ls b | sort) > >(tee out.txt)")).toEqual(["diff <(ls a) <(ls b", "sort) > >(tee out.txt)", "ls a", "ls b", "sort", "tee out.txt"])
+  expect(partsOf('cd "$(dirname "$0")" && ls')).toEqual(['cd "$(dirname "$0")"', "ls", 'dirname "$0"'])
+  expect(partsOf("echo `date` $(whoami)")).toEqual(["echo `date` $(whoami)", "date", "whoami"])
+  expect(partsOf('echo "$(git log -1 --format="%s; %an")"')).toEqual(['echo "$(git log -1 --format="%s; %an")"', 'git log -1 --format="%s; %an"'])
+  // Sums are not commands, though a command inside them is run.
+  expect(partsOf("echo $((1 + 2)) $(( $(wc -l < a.txt) * 2 ))")).toEqual(["echo $((1 + 2)) $(( $(wc -l < a.txt) * 2 ))", "wc -l < a.txt"])
+  // In single quotes nothing is run.
+  expect(partsOf("echo '$(rm -rf x)' '`rm -rf y`' '<(rm -rf z)'")).toEqual(["echo '$(rm -rf x)' '`rm -rf y`' '<(rm -rf z)'"])
+})
+
+test("what comes between two quoted strings is not quoted, so a command there is judged", async () => {
+  const { attempt, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+
+  for (const command of [
+    'echo "$a" && git push origin main && echo "ok"',
+    'echo "it\'s $x" ; git push origin main ; echo "that\'s all"',
+    "echo it\\'s ; git push origin main ; echo it\\'s",
+    'echo "say \\"hi\\"" ; git push origin main ; echo "bye"',
+    "ls # don't\ngit push origin main # it's done",
+    "echo `# don't\ngit push origin main\n# it's done`",
+    // Shells do not agree where this kind of quote ends, so nothing after it is taken for quoted.
+    "echo $'\\'' ; git push origin main ; echo $'\\''",
+  ]) {
+    expect(`${command} => ${await attempt(shell(command))}`).toStartWith(`${command} => Not allowed: one of the owner's rules denies this.`)
+  }
+  expect(ran).toEqual([])
+
+  expect(partsOf('echo "$a" ; rm -rf x ; echo "c"')).toEqual(['echo "$a"', "rm -rf x", 'echo "c"'])
+  expect(partsOf('grep "foo\\|bar" notes.md | wc -l')).toEqual(['grep "foo\\|bar" notes.md', "wc -l"])
+  expect(partsOf('git commit -m "Handle \\"quoted\\" names; closes #12" && git status')).toEqual(['git commit -m "Handle \\"quoted\\" names; closes #12"', "git status"])
+  expect(partsOf("git commit -m 'a; b' -m \"c && d\"")).toEqual(["git commit -m 'a; b' -m \"c && d\""])
+  expect(partsOf("printf $'a;b\\n' 'c;d' | wc -l")).toEqual(["printf $'a;b\\n' 'c;d'", "wc -l"])
+
+  const readOnly = await start({ mode: "read-only" })
+  for (const command of ['echo "$a" ; rm -rf x ; echo "c"', 'echo "it\'s $x" && touch made && echo "that\'s all"']) {
+    expect(`${command} => ${await readOnly.attempt(shell(command))}`).toStartWith(`${command} => Not allowed`)
+  }
+  expect(await readOnly.attempt(shell('grep "foo\\|bar" notes.md | wc -l'))).toBe("done")
+  expect(readOnly.ran).toEqual(['shell grep "foo\\|bar" notes.md | wc -l'])
+})
+
 test("read-only mode asks nothing and lets no rule allow a change", async () => {
   const { attempt, asked, ran } = await start({
     mode: "read-only",

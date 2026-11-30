@@ -9,28 +9,120 @@
 // is one command and not two. Only text the shell would not run is set
 // aside: single quotes, and double quotes with no `$` or backtick in them.
 //
+// The text is read from left to right, as the shell reads it, so that a
+// quote is told from an apostrophe inside double quotes, from one after a
+// backslash and from one in a comment. What comes between two quoted
+// strings is then never taken for quoted: `echo "$a"; rm x; echo "b"` is
+// three commands.
+//
+// `inner` is what is run inside each `$(…)`, `<(…)`, `>(…)` and pair of
+// backticks, however deep one is inside another, in the order they start,
+// as it is in `text`. What is inside `$((…))` is sums, not commands, though
+// a `$(…)` among them is still run.
+//
 // `unquote` puts it back with the quotes taken off, as the shell would read
 // it, and takes off double quotes that hold a `$` too. A quote left open
 // stays, so the word cannot be read as a place.
-function setQuotesAside(command: string): { text: string; putBack(text: string): string; unquote(text: string): string } {
+function setQuotesAside(command: string): { text: string; inner: string[]; putBack(text: string): string; unquote(text: string): string } {
+  const source = command.replace(/\\\n/g, " ")
   const quoted: string[] = []
-  const text = command.replace(/\\\n/g, " ").replace(/'[^']*'|"[^"$`\\]*"/g, (found) => {
-    quoted.push(found)
-    return `\u0000${quoted.length - 1}\u0000`
-  })
+  // What is open where the text has got to, and where in `text` it starts:
+  // double quotes that are not set aside, backticks, `$(` and its kin, and a
+  // bracket of any other kind. `sums` marks a `$(` found to be a `$((…))`.
+  const open: { kind: '"' | "`" | "$(" | "("; from: number; sums?: boolean }[] = []
+  const found: { from: number; text: string }[] = []
+  let text = ""
+  // Where the last `$` that stands by itself is, and whether a `$'…'` has
+  // been met that shells read differently (see below).
+  let dollar = -1
+  let unsure = false
+  for (let at = 0; at < source.length; at += 1) {
+    const char = source[at]!
+    const inside = open.at(-1)
+    if (char === "\\") {
+      // A backslash takes the meaning from whatever follows it.
+      text += source.slice(at, at + 2)
+      at += 1
+    } else if (char === "`") {
+      // A backtick ends the nearest one open, whatever was opened after it.
+      const started = open.findLastIndex((each) => each.kind === "`")
+      if (started === -1) open.push({ kind: "`", from: text.length + 1 })
+      else found.push({ from: open[started]!.from, text: text.slice(open.splice(started)[0]!.from) })
+      text += char
+    } else if (source.startsWith("$(", at) || (inside?.kind !== '"' && (char === "<" || char === ">") && source[at + 1] === "(")) {
+      text += source.slice(at, at + 2)
+      open.push({ kind: "$(", from: text.length })
+      at += 1
+    } else if (inside?.kind === '"') {
+      // Inside double quotes only the three above mean anything.
+      if (char === '"') open.pop()
+      text += char
+    } else if (char === "'" || char === '"') {
+      const pattern = char === "'" ? SINGLE_QUOTED : PLAIN_DOUBLE_QUOTED
+      pattern.lastIndex = at
+      const whole = unsure ? undefined : pattern.exec(source)?.[0]
+      if (char === "'" && dollar === at - 1 && whole?.at(-2) === "\\") {
+        // `$'…'` ends at the first `'` with no backslash before it in bash,
+        // and at the first `'` in other shells. Where the two differ, no
+        // quote from there on is taken for one, so that nothing is hidden
+        // by either reading.
+        unsure = true
+        text += char
+      } else if (whole !== undefined) {
+        text += `\u0000${quoted.push(whole) - 1}\u0000`
+        at += whole.length - 1
+      } else {
+        // Double quotes with a `$` or a backtick in them stay, and are read through.
+        if (char === '"' && !unsure && source.includes('"', at + 1)) open.push({ kind: '"', from: text.length + 1 })
+        text += char
+      }
+    } else if (char === "(") {
+      open.push({ kind: "(", from: text.length })
+      text += char
+    } else if (char === ")" && (inside?.kind === "$(" || inside?.kind === "(")) {
+      open.pop()
+      const around = open.at(-1)
+      if (inside.kind === "$(") {
+        if (!inside.sums) found.push({ from: inside.from, text: text.slice(inside.from) })
+      } else if (around?.kind === "$(" && around.from === inside.from && source[at + 1] === ")" && text[around.from - 2] === "$") {
+        // A bracket that opens straight after `$(` and closes straight before its `)`.
+        around.sums = true
+      }
+      text += char
+    } else if (char === "#" && (at === 0 || /[\s;&|()`]/.test(source[at - 1]!))) {
+      // A comment runs to the end of its line, and a quote in it is no quote.
+      const end = source.indexOf("\n", at)
+      text += source.slice(at, end === -1 ? source.length : end)
+      at = (end === -1 ? source.length : end) - 1
+    } else {
+      if (char === "$") dollar = at
+      text += char
+    }
+  }
+  // One left open runs to the end. The shell would refuse such a command,
+  // so this only matters when the text was read wrongly here, and then
+  // what was taken to be inside is still judged.
+  for (const left of open) if (left.kind === "`" || (left.kind === "$(" && !left.sums)) found.push({ from: left.from, text: text.slice(left.from) })
+  const inner = found.sort((one, other) => one.from - other.from).map((each) => each.text)
   const back = (piece: string, bare: boolean) => piece.replace(/\u0000(\d+)\u0000/g, (_all, index: string) => (bare ? quoted[Number(index)]!.slice(1, -1) : quoted[Number(index)]!))
-  return { text, putBack: (piece) => back(piece, false), unquote: (piece) => back(piece.replace(/"([^"'`\\]*)"/g, "$1"), true) }
+  return { text, inner, putBack: (piece) => back(piece, false), unquote: (piece) => back(piece.replace(/"([^"'`\\]*)"/g, "$1"), true) }
 }
 
+// Text in single quotes, and text in double quotes that holds no `$` and no
+// backtick, where a backslash still takes the meaning from what follows it.
+// Each is looked for at one place in the text (`lastIndex`), not searched for.
+const SINGLE_QUOTED = /'[^']*'/y
+const PLAIN_DOUBLE_QUOTED = /"(?:[^"\\$`]|\\[^$`])*"/y
+
 // The commands in a command line: the pieces between `&&`, `||`, `;`, `|`,
-// `&` and new lines, and whatever is run inside `$(…)` or backticks. Each is
-// judged on its own, so `git status && git push` is not let through as
-// `git status`. An `&` that is part of a redirect, as in `2>&1`, does not split.
+// `&` and new lines, and whatever is run inside `$(…)`, `<(…)`, `>(…)` or
+// backticks, however deep. Each is judged on its own, so `git status && git
+// push` is not let through as `git status`, nor `echo $(git push)` as `echo`.
+// An `&` that is part of a redirect, as in `2>&1`, does not split.
 // The text of a heredoc is left out, but for one `keep` says to keep (see
 // `withoutHeredocs`).
 export function partsOf(command: string, keep?: (line: string) => boolean): string[] {
-  const { text, putBack } = setQuotesAside(withoutHeredocs(command, keep))
-  const inner = [...text.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)].map((found) => found[1] ?? found[2] ?? "")
+  const { text, inner, putBack } = setQuotesAside(withoutHeredocs(command, keep))
   const pieces = [text, ...inner].flatMap((piece) => piece.split(/&&|\|\||;|\|&?|\n|(?<![>&])&(?![>&])/))
   const parts = pieces.map((piece) => putBack(piece.trim())).filter((piece) => piece !== "")
   return parts.length > 0 ? parts : [command.trim()]
