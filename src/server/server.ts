@@ -554,7 +554,7 @@ export function startServer(options: ServerOptions): EvieServer {
   // The pass itself is the capability, scoped to that one folder and invalidated
   // immediately if its device's token is revoked. HTML entries get a strict CSP
   // locking them to their own pass prefix and sandboxed so they cannot touch evie.
-  async function previewFile(pathname: string): Promise<Response> {
+  async function previewFile(request: Request, pathname: string): Promise<Response> {
     const rest = pathname.slice(`${PATHS.preview}/`.length)
     const slash = rest.indexOf("/")
     if (slash <= 0) return new Response("Not found.", { status: 404 })
@@ -581,7 +581,21 @@ export function startServer(options: ServerOptions): EvieServer {
     const isEntry = realInside === pass.entry
     const contentType = isEntry ? (pass.entryType.startsWith("text/") ? `${pass.entryType}; charset=utf-8` : pass.entryType) : companionType(real)
     if (contentType === undefined) return new Response("Not found.", { status: 404 })
-    const prefix = `${PATHS.preview}/${id}/`
+    // The pass's folder, by its full address, as the request was made to
+    // it, such as `http://127.0.0.1:3843/preview/<pass>/`. A source that is
+    // only a path is none a browser accepts: it lets in nothing, and the
+    // page is left without its stylesheets, scripts and pictures. Nor does
+    // the page's own origin stand for it: a sandboxed page's origin is not
+    // its address, and `'self'` would mean the whole of evie's address,
+    // where this names the pass's folder and nothing else. The address is
+    // the request's own word, so one that would end a source early, with a
+    // `;` or a `,`, and with it the policy's hold on the page, is given
+    // nothing. Behind something that passes requests on under another
+    // address than the browser uses, as a proxy that serves evie over
+    // HTTPS may, the two differ, and the page's own files are refused.
+    const origin = new URL(request.url).origin
+    if (/[;,]/.test(origin)) return new Response("Not found.", { status: 404 })
+    const prefix = `${origin}${PATHS.preview}/${id}/`
     const csp = isEntry && pass.entryType === "text/html"
       ? `default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' ${prefix}; style-src 'unsafe-inline' ${prefix}; img-src data: blob: ${prefix}; font-src data: ${prefix}; connect-src ${prefix}; media-src data: blob: ${prefix}; frame-ancestors 'self'; sandbox allow-scripts allow-forms`
       : "default-src 'none'; frame-ancestors 'self'"
@@ -664,7 +678,7 @@ export function startServer(options: ServerOptions): EvieServer {
       if (path === PATHS.attachments && request.method === "GET") return attachment(request, server.port!)
       if (path === PATHS.storage && (request.method === "GET" || request.method === "HEAD")) return storageFile(request, server.port!)
       if (path === PATHS.preview && request.method === "POST") return mintPreview(request, server.port!)
-      if (path.startsWith(`${PATHS.preview}/`) && (request.method === "GET" || request.method === "HEAD")) return previewFile(path)
+      if (path.startsWith(`${PATHS.preview}/`) && (request.method === "GET" || request.method === "HEAD")) return previewFile(request, path)
       if (path === PATHS.dashboard && request.method === "POST") return openDashboard(request, server.port!)
       if (path.startsWith(`${PATHS.dashboard}/`)) return dashboardPage(request, path)
       if (path === PATHS.login && request.method === "POST") return login(request, server.port!)
