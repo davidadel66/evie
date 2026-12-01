@@ -82,6 +82,8 @@ export type Loop = {
   // Settles when the loop next has nothing left to do: at once when it is
   // idle, and otherwise when the turns it is running have finished.
   idle(): Promise<void>
+  // Settles when a turn next starts.
+  woken(): Promise<void>
   // Adds a note for the model to the conversation: now when the session is
   // idle, or at the turn's next step when it is not. With `wake`, an idle
   // session starts a turn so the model deals with the note. `kept` is
@@ -167,6 +169,8 @@ export function createLoop(options: LoopOptions): Loop {
   let stopped = false
   // Settles when the current run of turns has finished.
   let running: Promise<void> = Promise.resolve()
+  // Those waiting to hear that a turn has started.
+  const waitingForATurn: (() => void)[] = []
   // The cancel signal of the turn in progress, if there is one.
   let cancel: AbortController | undefined
   // Stops the reply being streamed, if one is, without ending the turn.
@@ -664,6 +668,7 @@ export function createLoop(options: LoopOptions): Loop {
       if (active || stopped) return
       active = true
       running = run()
+      for (const heard of waitingForATurn.splice(0)) heard()
     },
     cancel() {
       cancel?.abort()
@@ -712,6 +717,9 @@ export function createLoop(options: LoopOptions): Loop {
     },
     idle() {
       return running
+    },
+    woken() {
+      return new Promise<void>((resolve) => waitingForATurn.push(resolve))
     },
     tell(text, wake = false, kept) {
       waitingNotes.push({ text, wake, ...(kept && { kept }) })

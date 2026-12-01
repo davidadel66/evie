@@ -33,7 +33,7 @@ const lastResult = (run: Run) => stored(run.events).findLast((event) => event.ty
 // A tool that hands a piece of work to the background. The test decides
 // when the work ends and how, so nothing here depends on timing.
 function backgroundWork() {
-  const work: { finish(result: string): void; fail(reason: string): void; stopped: boolean; job: Job | undefined }[] = []
+  const work: { finish(result: string): void; fail(reason: string): void; report(text: string): void; stopped: boolean; job: Job | undefined }[] = []
   const plugin: Plugin = {
     name: "background-work",
     setup(host) {
@@ -48,12 +48,15 @@ function backgroundWork() {
             finish = resolve
             fail = (reason) => reject(new Error(reason))
           })
-          const entry = { finish, fail, stopped: false, job: undefined as Job | undefined }
+          const entry = { finish, fail, report: (_text: string) => {}, stopped: false, job: undefined as Job | undefined }
           work.push(entry)
           entry.job = context.jobs.start({
             kind: "work",
             title: String(input.title ?? "some work"),
             done,
+            reports: (tell) => {
+              entry.report = tell
+            },
             stop: () => {
               entry.stopped = true
               finish("It was stopped.")
@@ -78,6 +81,34 @@ async function start(script: ScriptedReply[], plugins: Plugin[]) {
 }
 
 // ---- The jobs list --------------------------------------------------------------------------
+
+test("work that goes on can tell the model something before it ends, which wakes it, and the same thing is told once", async () => {
+  const background = backgroundWork()
+  const { run } = await start(
+    [{ text: [], calls: [startWork("the build")] }, { text: ["Started it."] }, { text: ["Half way, noted."] }, { text: ["Nearly, noted."] }, { text: ["Done."] }],
+    [background.plugin],
+  )
+  await say(run, "build it")
+
+  background.work[0]!.report("Half way.")
+  await turnEnds(run, 2)
+  background.work[0]!.report("Half way.")
+  background.work[0]!.report("Nearly there.")
+  await turnEnds(run, 3)
+  background.work[0]!.finish("All 12 steps passed.")
+  await turnEnds(run, 4)
+
+  expect(notes(run)).toEqual([
+    "Background job 1 (the build) has reported, and is still running.\n\nHalf way.",
+    "Background job 1 (the build) has reported, and is still running.\n\nNearly there.",
+    "Background job 1 (the build) has finished.\n\nAll 12 steps passed.",
+  ])
+  expect(jobEvents(run)).toEqual(["1 running", "1 finished"])
+
+  // Once it has ended, it has nothing more to say.
+  background.work[0]!.report("Too late.")
+  expect(notes(run)).toHaveLength(3)
+})
 
 test("work handed to the background outlives the call, and when it ends the model is told and woken", async () => {
   const background = backgroundWork()

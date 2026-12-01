@@ -34,8 +34,16 @@ export type Jobs = {
   handedOver(record: JobRecord): void
   // The session's jobs, oldest first, the ended ones included.
   list(session: string): Job[]
+  // The session's jobs that are running and that no one has asked to stop.
+  // One that has been asked to stop is still listed as running until it
+  // has gone, but nothing more will come of it.
+  outstanding(session: string): Job[]
   // Stops a running job. `by` says who asked, which decides who is told.
   stop(session: string, id: string, by: "owner" | "model"): Job | undefined
+  // Stops every running job of a session, each with a note in the session
+  // that says why and starts no turn. Used when a subagent is stopped: what
+  // it started is stopped with it. `why` completes "was stopped because".
+  stopAllIn(session: string, why: string): void
   // Stops every running job and waits for them to end. Used when Evie
   // closes for good. Each is marked and noted as stopped by the closing at
   // once, before the returned promise is waited for, and work handed over
@@ -56,7 +64,7 @@ export type Jobs = {
 }
 
 // `quiet` is a job whose ending does not start a turn.
-type Running = { job: Job; work: JobWork; record: JobRecord; stoppedBy?: "owner" | "model" | "closing"; quiet?: true }
+type Running = { job: Job; work: JobWork; record: JobRecord; stoppedBy?: "owner" | "model" | "closing" | "session"; quiet?: true }
 
 // The name of a job's output file, in its session's folder. Its record and
 // any file its plugin keeps beside it share the name, with other endings.
@@ -164,9 +172,9 @@ export function createJobs(options: {
       Object.assign(record, { status: job.status, ended: job.ended })
       save(record)
       // The model that stopped a job already knows, and when Evie is
-      // closing it was told then.
+      // closing, or the job was stopped with its session, it was told then.
       if (running.stoppedBy === "model") told(record)
-      if (running.stoppedBy === "model" || running.stoppedBy === "closing") return
+      if (running.stoppedBy === "model" || running.stoppedBy === "closing" || running.stoppedBy === "session") return
       const how = HOW[job.status as keyof typeof HOW]
       // A job that ended by itself wakes the session, so the result is
       // dealt with even if the turn that started it is long over. It counts
@@ -174,6 +182,21 @@ export function createJobs(options: {
       // leaves it to be told by the next start.
       safely(() => options.tell(session, `Background job ${id} (${job.title}) ${how}.\n\n${result}`, running.stoppedBy === undefined && !running.quiet, () => told(record)))
     }
+    // Work that goes on can have something for the model before it ends.
+    // It is told as an ending is, and wakes the session, unless the job
+    // has ended since or has been asked to stop.
+    const report = (text: string) => {
+      if (gone || job.status !== "running" || running.stoppedBy !== undefined) return
+      // The same thing is told once. Work picked up after a restart finds
+      // things as it left them, and would report them again.
+      if (record.reported === text) return
+      const kept = () => {
+        record.reported = text
+        save(record)
+      }
+      safely(() => options.tell(session, `Background job ${id} (${job.title}) has reported, and is still running.\n\n${text}`, !running.quiet, kept))
+    }
+    safely(() => work.reports?.(report, { ...job }))
     work.done.then(
       (result) => settle("finished", result),
       (cause) => settle(cause instanceof EndNotKnown ? "unknown" : "failed", cause instanceof Error ? cause.message : String(cause)),
@@ -183,15 +206,18 @@ export function createJobs(options: {
     return { ...job }
   }
 
-  // Stops a job because Evie is closing for good. The note is written now,
-  // while the log is still open, so that a session continued later does
-  // not go on expecting to hear from the job.
-  function stopForClosing(running: Running) {
+  // Stops a job that neither the owner nor the model asked to stop, with a
+  // note that says why. The note is written now and starts no turn, so
+  // that the session does not go on expecting to hear from the job.
+  function stopBecause(running: Running, by: "closing" | "session", why: string) {
     const { job, work, record } = running
-    running.stoppedBy = "closing"
-    safely(() => options.tell(job.session, `Background job ${job.id} (${job.title}) was stopped because evie was closed. Start it again if it is still needed.`, false, () => told(record)))
+    running.stoppedBy = by
+    safely(() => options.tell(job.session, `Background job ${job.id} (${job.title}) was stopped because ${why}. Start it again if it is still needed.`, false, () => told(record)))
     safely(() => work.stop())
   }
+
+  // Stops a job because Evie is closing for good, while the log is still open.
+  const stopForClosing = (running: Running) => stopBecause(running, "closing", "evie was closed")
 
   // The next number in a session, and a record for it. Ids count up within a
   // session, so they are short enough to type. The output file is there
@@ -274,6 +300,10 @@ export function createJobs(options: {
       return (all.get(session) ?? []).map(({ job }) => ({ ...job }))
     },
 
+    outstanding(session) {
+      return (all.get(session) ?? []).filter(({ job, stoppedBy }) => job.status === "running" && stoppedBy === undefined).map(({ job }) => ({ ...job }))
+    },
+
     stop(session, id, by) {
       const running = (all.get(session) ?? []).find(({ job }) => job.id === id)
       if (!running || running.job.status !== "running") return running && { ...running.job }
@@ -294,10 +324,20 @@ export function createJobs(options: {
       return listeners.length
     },
 
+    stopAllIn(session, why) {
+      // When Evie is closing, the closing stops every job and says so itself.
+      if (closing) return
+      // A job someone has already asked to stop is on its way down, and
+      // stays listed as running until it has gone: it is not stopped, or
+      // noted, a second time.
+      for (const running of (all.get(session) ?? []).filter(({ job, stoppedBy }) => job.status === "running" && stoppedBy === undefined)) stopBecause(running, "session", why)
+    },
+
     stopAll() {
       closing = true
       const live = [...all.values()].flat().filter(({ job }) => job.status === "running")
-      for (const running of live) stopForClosing(running)
+      // One stopped with its session a moment ago has its note already.
+      for (const running of live) if (running.stoppedBy !== "session") stopForClosing(running)
       // Work that will not stop must not keep Evie from closing.
       const patience = new Promise<void>((resolve) => setTimeout(resolve, 3000).unref())
       return Promise.race([Promise.allSettled(live.map(({ work }) => work.done)).then(() => {}), patience])

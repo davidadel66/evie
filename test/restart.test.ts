@@ -566,6 +566,33 @@ test("a subagent cut off by a restart is carried on, its job is there again, and
   ])
 })
 
+test("a subagent idle at a restart while a command of its own runs is still followed: what it had reported is not told again, and what it reports next is", async () => {
+  const { home, startAgain } = await machine()
+  const building = { calls: [{ name: "shell", input: { command: "sleep 5", background: true } }] }
+  const firstModel = twoScripts([{ calls: [hand] }, { text: "A subagent is looking." }, { text: "Noted." }], [building, { text: "The build is running." }])
+  const first = await startAgain(firstModel.plugin, [subagents({ dataFolder: home }), jobs(), shell()])
+  const session = first.run.session
+  const told = until(first.run, (event) => event.type === "turn_end" && event.session === session && firstModel.requests.parent.length === 3)
+  await say(first.run, "build it")
+  await told
+  expect(notes(first.run, session)[0]).toStartWith("Background job 1 (subagent: look into it) has reported, and is still running.\n\nIts report:\n\nThe build is running.")
+  await first.restart()
+
+  // The command ends after the restart, and wakes the subagent.
+  const secondModel = twoScripts([{ text: "Good." }], [{ text: "The build passed." }])
+  const second = await startAgain(secondModel.plugin, [subagents({ dataFolder: home }), jobs(), shell()])
+  const reported = turnCompleted(second.run, session)
+  await second.run.evie.resumeWork()
+  const opened = await second.run.evie.send({ type: "open_session", session })
+  expect(opened.jobs).toMatchObject([{ id: "1", kind: "subagent", status: "running", title: "subagent: look into it" }])
+  await reported
+
+  expect(notes(second.run, session)).toEqual([
+    "Background job 1 (subagent: look into it) has finished.\n\nIts report:\n\nThe build passed.\n\n" +
+      `To send this subagent a further message, use subagent_send with the id "${stored(second.run.events).find((event) => event.session !== session)!.session}".`,
+  ])
+})
+
 test("a subagent that finished before a restart, whose report the session that started it was not told, has it delivered", async () => {
   const { home, startAgain } = await machine()
   const firstModel = twoScripts([{ calls: [hand] }, { text: "A subagent is looking." }, { text: "Noted." }], [{ text: "The bug is in parse.ts, line 12." }])
