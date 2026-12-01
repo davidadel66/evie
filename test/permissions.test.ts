@@ -1365,6 +1365,23 @@ test("a quote inside sums is read as a quote by one shell and as part of the sum
   expect(partsOf("echo $( (echo 'a; b') ) && ls")).toEqual(["echo $( (echo 'a; b') )", "ls", "(echo 'a; b')"])
 })
 
+test("a backslash at the end of the line that starts a heredoc joins the next line to it, so that line is judged", async () => {
+  // The heredoc's text starts after the joined line. Each was given to /bin/sh and to dash with the
+  // push made an echo, and both ran it.
+  expect(partsOf("cat <<EOF\\\n; git push origin main\nsome text\nEOF")).toEqual(["cat <<EOF", "git push origin main"])
+  expect(partsOf("cat <<'EOF'\\\n && git push origin main\nsome text\nEOF\nls")).toEqual(["cat <<'EOF'", "git push origin main", "ls"])
+  expect(partsOf("cat <<EOF\\\n\nsome text\nEOF\ngit push origin main")).toEqual(["cat <<EOF", "git push origin main"])
+  expect(partsOf("cat <<EO\\\nF\nsome text\nEOF\ngit push origin main")).toEqual(["cat <<EOF", "git push origin main"])
+  // With a space before the backslash it was read rightly before, and still is.
+  expect(partsOf("cat <<EOF \\\n | wc -l\ngit push origin main\nEOF\nls")).toEqual(["cat <<EOF", "wc -l", "ls"])
+
+  const { attempt, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+  for (const command of ["cat <<EOF\\\n; git push origin main\nsome text\nEOF", "cat <<'EOF'\\\n && git push origin main\nsome text\nEOF", "cat <<EOF\\\n\nsome text\nEOF\ngit push origin main"]) {
+    expect(`${JSON.stringify(command)} => ${await attempt(shell(command))}`).toStartWith(`${JSON.stringify(command)} => Not allowed: one of the owner's rules denies this.`)
+  }
+  expect(ran).toEqual([])
+})
+
 test("a # in everyday commands is read as before: a comment after a blank, and part of the word anywhere else", async () => {
   expect(partsOf("ls -la # list everything")).toEqual(["ls -la # list everything"])
   expect(partsOf("ls -la # it's all here\npwd # that's it")).toEqual(["ls -la # it's all here", "pwd # that's it"])

@@ -309,6 +309,20 @@ test("where a command cannot be read for sure, a private folder is found in its 
   }
 })
 
+test("a backslash at the end of the line that starts a heredoc hides nothing after it from the guard", async () => {
+  const { shell } = await project()
+
+  // The next line is joined on, and is run: given to /bin/sh and to dash with an echo in its place.
+  for (const hidden of ["sudo ls", "git reset --hard", "cat ~/.ssh/id_rsa"]) {
+    for (const command of [`cat <<EOF\\\n; ${hidden}\nsome text\nEOF`, `cat <<'EOF'\\\n && ${hidden}\nsome text\nEOF`, `cat <<EOF\\\n\nsome text\nEOF\n${hidden}`]) {
+      expect(`${JSON.stringify(command)} => ${await shell(command)}`).toStartWith(`${JSON.stringify(command)} => Blocked by the guard:`)
+    }
+  }
+  // The heredoc's own text is still data.
+  expect(await shell("cat > notes.md <<EOF\\\n\nsudo is never needed\nEOF")).toBe("reached the tool")
+  expect(await shell("cat <<EOF \\\n  > notes.md\nsudo is never needed\nEOF")).toBe("reached the tool")
+})
+
 test("a << inside the square brackets of a word hides nothing after it from the guard", async () => {
   const { shell } = await project()
 

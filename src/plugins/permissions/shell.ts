@@ -553,13 +553,17 @@ function heredocEnd(text: string, start: number): { word: string; end: number } 
   while (at < text.length && /[ \t]/.test(text[at]!)) at += 1
   for (; at < text.length; at += 1) {
     const char = text[at]!
-    if (quote !== undefined) {
+    // A backslash at the end of a line joins the next line on, here as
+    // anywhere but in single quotes: it is no part of the word, and the
+    // line the heredoc starts on goes on after it.
+    if (char === "\\" && text[at + 1] === "\n" && quote !== "'") at += 1
+    else if (quote !== undefined) {
       if (char === quote) quote = undefined
       else if (char === "\\" && quote === '"' && '$`"\\'.includes(text[at + 1] ?? "")) word += text[++at]
       else word += char
     } else if (/[\s;&|()<>`]/.test(char)) break
     else if (char === "'" || char === '"') quote = char
-    else if (char === "\\" && text[at + 1] !== undefined && text[at + 1] !== "\n") word += text[++at]
+    else if (char === "\\" && text[at + 1] !== undefined) word += text[++at]
     else word += char
   }
   return word === "" || quote !== undefined ? undefined : { word, end: at }
