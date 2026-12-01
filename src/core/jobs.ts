@@ -34,6 +34,10 @@ export type Jobs = {
   handedOver(record: JobRecord): void
   // The session's jobs, oldest first, the ended ones included.
   list(session: string): Job[]
+  // The session's jobs that are running and that no one has asked to stop.
+  // One that has been asked to stop is still listed as running until it
+  // has gone, but nothing more will come of it.
+  outstanding(session: string): Job[]
   // Stops a running job. `by` says who asked, which decides who is told.
   stop(session: string, id: string, by: "owner" | "model"): Job | undefined
   // Stops every running job of a session, each with a note in the session
@@ -183,7 +187,14 @@ export function createJobs(options: {
     // has ended since or has been asked to stop.
     const report = (text: string) => {
       if (gone || job.status !== "running" || running.stoppedBy !== undefined) return
-      safely(() => options.tell(session, `Background job ${id} (${job.title}) has reported, and is still running.\n\n${text}`, !running.quiet, () => {}))
+      // The same thing is told once. Work picked up after a restart finds
+      // things as it left them, and would report them again.
+      if (record.reported === text) return
+      const kept = () => {
+        record.reported = text
+        save(record)
+      }
+      safely(() => options.tell(session, `Background job ${id} (${job.title}) has reported, and is still running.\n\n${text}`, !running.quiet, kept))
     }
     safely(() => work.reports?.(report, { ...job }))
     work.done.then(
@@ -287,6 +298,10 @@ export function createJobs(options: {
 
     list(session) {
       return (all.get(session) ?? []).map(({ job }) => ({ ...job }))
+    },
+
+    outstanding(session) {
+      return (all.get(session) ?? []).filter(({ job, stoppedBy }) => job.status === "running" && stoppedBy === undefined).map(({ job }) => ({ ...job }))
     },
 
     stop(session, id, by) {

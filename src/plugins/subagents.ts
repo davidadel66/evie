@@ -87,7 +87,7 @@ export function subagents(options: SubagentsOptions = {}): Plugin {
       const following = new Map<string, { stopped: boolean }>()
       const tooMany = (context: ToolContext) =>
         context.jobs.list().filter((job) => job.kind === "subagent" && job.status === "running").length >= MOST_AT_ONCE
-          ? `${MOST_AT_ONCE} subagents are already working, which is the most at once. Wait for one to report before starting another.`
+          ? `${MOST_AT_ONCE} subagents are already working, which is the most at once. Wait for one to finish, or stop one with job_stop, before starting another.`
           : undefined
 
       // A subagent's round of work, as a job: from when it is started, or
@@ -96,8 +96,7 @@ export function subagents(options: SubagentsOptions = {}): Plugin {
       // each time it goes idle. While background jobs of its own still run
       // the round goes on, so that it stays listed and can be stopped, and
       // one of those jobs ending wakes it for a turn whose report is told too.
-      // `resumed` is for a round an earlier run of Evie left.
-      const round = (child: string, children: Children, title: string, resumed = false): JobWork => {
+      const round = (child: string, children: Children, title: string): JobWork => {
         const entry = { stopped: false }
         following.set(child, entry)
         let tellNow: (text: string) => void = () => {}
@@ -108,31 +107,36 @@ export function subagents(options: SubagentsOptions = {}): Plugin {
           const why = ended === "cancelled" ? "It was stopped before it finished." : `It failed: ${(error ?? "no reason was given").replace(/\.$/, "")}.`
           return `${why}${reply ? ` The last thing it said:\n\n${reply}` : ""}`
         }
+        // The round is over. It stops being followed in the same step as
+        // that is found, with no wait between, so that a message sent a
+        // moment later starts a round of its own and is not lost.
+        const over = () => {
+          if (following.get(child) === entry) following.delete(child)
+        }
         const work = async () => {
           try {
-            // One that was idle when Evie restarted had reported before.
-            let reported = resumed && !children.busy(child)
             while (true) {
               const idle = await children.whenIdle(child)
+              // A message that got in as it went idle is part of this round.
+              if (children.busy(child)) continue
               // One that was stopped had what it left running stopped with it.
               if (idle.running.length === 0 || idle.ended === "cancelled" || entry.stopped) {
+                over()
                 if (idle.ended === "completed") return `${said(idle)}\n\n${again}`
                 throw new Error(`${said(idle)}\n\n${again}`)
               }
               const left = idle.running.map((job) => job.title).join(", ")
-              if (!reported) {
-                tellNow(
-                  `${said(idle)}\n\nIt left background work of its own running: ${left}. It is woken when one ends, and you are told what it reports then. ` +
-                    `To stop it and that work, use job_stop with the id "${id}".\n\n${again}`,
-                )
-              }
-              reported = false
-              if (!(await children.whenWoken(child))) return `It has nothing more to report: the background work it had left running has ended.\n\n${again}`
+              tellNow(
+                `${said(idle)}\n\nIt left background work of its own running: ${left}. It is woken when one ends, and you are told what it reports then. ` +
+                  `To stop it and that work, use job_stop with the id "${id}".\n\n${again}`,
+              )
+              if (await children.whenWoken(child)) continue
+              if (children.busy(child)) continue
+              over()
+              return `It has nothing more to report: the background work it had left running has ended.\n\n${again}`
             }
           } finally {
-            // In the same step as the round is found to be over, so that a
-            // message sent a moment later starts a round and is not lost.
-            if (following.get(child) === entry) following.delete(child)
+            over()
           }
         }
         return {
@@ -156,7 +160,7 @@ export function subagents(options: SubagentsOptions = {}): Plugin {
       const follow = (child: string, context: ToolContext) =>
         context.jobs.start(round(child, context.children, `subagent: ${started.get(child) ?? context.children.name(child) ?? child}`))
       // A round an earlier run of Evie left, which the core has carried on.
-      host.jobKinds.add({ name: "subagent", resume: (job, { children }) => round(String(job.keep.child), children, job.title, true) })
+      host.jobKinds.add({ name: "subagent", resume: (job, { children }) => round(String(job.keep.child), children, job.title) })
 
       host.on("before_request", async (request, context) => {
         const all = await agents()

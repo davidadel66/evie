@@ -405,17 +405,21 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
           reply: said?.type === "assistant_message" ? said.body.text : "",
           ended: ended?.type === "turn_end" ? ended.body.reason : "error",
           ...(ended?.type === "turn_end" && ended.body.error !== undefined && { error: ended.body.error }),
-          running: jobs.list(id).flatMap((job) => (job.status === "running" ? [{ id: job.id, title: job.title }] : [])),
+          // One it has stopped itself is on its way down, and is not left running.
+          running: jobs.outstanding(id).map((job) => ({ id: job.id, title: job.title })),
         }
       },
       async whenWoken(id) {
         const { loop } = child(id)
-        if (loop.busy()) return true
-        // Whichever comes first. A job that ends by itself wakes the
-        // subagent as it ends, so when its jobs are seen to have ended and
-        // it is not in a turn, they were stopped and nothing woke it.
-        await Promise.race([loop.woken(), jobs.whenEnded(id)])
-        return loop.busy()
+        // A job that ends by itself wakes the subagent as it ends, so one
+        // that is idle with none left running was not woken by them: they
+        // were stopped. Looked at again after each thing that happens,
+        // since the loop can be stirred without a turn starting.
+        while (!loop.busy()) {
+          if (jobs.outstanding(id).length === 0) return false
+          await Promise.race([loop.woken(), jobs.whenEnded(id)])
+        }
+        return true
       },
       busy: (id) => sessions.get(id)?.loop.busy() ?? false,
       // Stopping is stopping: messages it had not yet read are dropped, so

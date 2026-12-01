@@ -168,7 +168,7 @@ test("only so many subagents work at once", async () => {
   await say(run, "go")
 
   expect(results(run).filter((text) => text.startsWith("A subagent has started"))).toHaveLength(8)
-  expect(results(run).at(-1)).toBe("8 subagents are already working, which is the most at once. Wait for one to report before starting another.")
+  expect(results(run).at(-1)).toBe("8 subagents are already working, which is the most at once. Wait for one to finish, or stop one with job_stop, before starting another.")
 })
 
 // ---- Follow-ups ------------------------------------------------------------------------------------
@@ -318,6 +318,19 @@ test("a subagent woken by a background command of its own reports again when tha
   expect(notes(run)[0]).toStartWith(`${STILL_RUNNING}Its report:\n\nThe build is running.\n\nIt left background work of its own running: sleep 1.`)
   expect(notes(run)[1]).toStartWith("Background job 1 (subagent: look into it) has finished.\n\nIts report:\n\nThe build passed.\n\nTo send this subagent")
   expect(jobStatuses(run, "parent")).toEqual(["running", "finished"])
+})
+
+test("a subagent that stopped its own background command before it went idle reports once, as finished", async () => {
+  const { run } = await start(
+    [{ calls: [hand("Check the page.")] }, { text: "Started." }, { text: "Noted." }],
+    [...startsServer, { calls: [{ name: "job_stop", input: { id: "1" } }] }, { text: "The page works." }],
+    [shell()],
+  )
+  await say(run, "go")
+
+  expect(await inTime(turns(run, 2))).toBe(true)
+  expect(await inTime(whenIt(run, () => jobStatuses(run, "parent").at(-1) === "finished"))).toBe(true)
+  expect(notes(run)).toEqual([`Background job 1 (subagent: look into it) has finished.\n\nIts report:\n\nThe page works.\n\nTo send this subagent a further message, use subagent_send with the id "${childId(run)}".`])
 })
 
 test("a subagent that fails with a background command still running says so, and its job goes on", async () => {

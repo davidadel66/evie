@@ -334,6 +334,10 @@ export type JobRecord = {
   ended?: number
   // Whether the model has been told how it ended, or knows.
   told: boolean
+  // What the work last told the model while it still ran, once that is in
+  // the log, so that the same thing is not told again when the work is
+  // picked up after a restart.
+  reported?: string
   // What the work's plugin keeps, to pick it up again.
   keep: Record<string, unknown>
 }
