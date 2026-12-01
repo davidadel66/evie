@@ -19,7 +19,7 @@ afterEach(async () => {
 // a file or runs a command: each only records that it ran.
 function standIns() {
   const ran: string[] = []
-  const names = ["read", "grep", "glob", "write", "edit", "patch", "shell", "web_fetch", "deploy", "show", "screenshot"]
+  const names = ["read", "grep", "glob", "write", "edit", "patch", "shell", "web_fetch", "deploy", "show", "screenshot", "dashboard"]
   const plugin: Plugin = {
     name: "stand-ins",
     setup(host) {
@@ -235,6 +235,36 @@ test("in auto mode Evie works freely, pushes and pull requests included, and ask
 })
 
 const showing = (...paths: string[]): ScriptedCall => ({ name: "show", input: { paths } })
+
+test("putting a dashboard in a workspace's tabs is changing the project's settings file, and a command it gives to start an app is held to the rules for running it", async () => {
+  const { attempt, asked, mode } = await start()
+  const page: ScriptedCall = { name: "dashboard", input: { name: "Health", path: ".evie/dashboards/health/index.html" } }
+  const app: ScriptedCall = { name: "dashboard", input: { name: "Kitchen", url: "http://127.0.0.1:5173", start: "bun run dev" } }
+
+  await mode("manual")
+  expect(await attempt(page, YES)).toBe("done")
+  expect(asked.at(-1)?.text).toBe("Let evie put the tab \"Health\" in this workspace's tabs? It changes the project's settings file, .evie/evie.json.")
+  expect(await attempt({ name: "dashboard", input: { name: "Health", remove: true } }, YES)).toBe("done")
+  expect(asked.at(-1)?.text).toBe("Let evie take the tab \"Health\" out of this workspace's tabs? It changes the project's settings file, .evie/evie.json.")
+  expect(await attempt(app, YES)).toBe("done")
+  expect(asked.at(-1)?.text).toBe(
+    "Let evie put the tab \"Kitchen\" in this workspace's tabs? It changes the project's settings file, .evie/evie.json, " +
+      "and gives evie this command to run by itself whenever the tab is opened:\n\n  bun run dev",
+  )
+  expect(await attempt(page, NO)).toStartWith("The owner said no to this")
+
+  // Auto mode changes files and runs commands inside the project without asking, and asks before one that reaches outside it.
+  await mode("auto")
+  const before = asked.length
+  expect(await attempt(page)).toBe("done")
+  expect(await attempt(app)).toBe("done")
+  expect(asked).toHaveLength(before)
+  expect(await attempt({ name: "dashboard", input: { name: "Kitchen", url: "http://127.0.0.1:5173", start: "cat /etc/hosts" } }, NO)).toStartWith("The owner said no to this")
+  expect(asked.at(-1)?.text).toContain("cat /etc/hosts")
+
+  await mode("read-only")
+  expect(await attempt(page)).toStartWith("Not allowed: evie is in read-only mode")
+})
 
 test("show is reading each file it is given: a file inside the project is shown without a question in every mode, and one from elsewhere asks first, naming it, as a read does", async () => {
   const { attempt, asked, ran, mode, folder } = await start()

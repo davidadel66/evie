@@ -24,6 +24,7 @@ import { subagents } from "./plugins/subagents.ts"
 import { sync } from "./plugins/sync.ts"
 import { undo } from "./plugins/undo.ts"
 import { web } from "./plugins/web.ts"
+import { dashboards } from "./plugins/dashboards.ts"
 import { youtube } from "./plugins/youtube.ts"
 import { replaceFile, type Settings } from "./settings.ts"
 
@@ -198,6 +199,7 @@ const BUILT_IN: Record<string, (options: Record<string, unknown>, context: Conte
   sync: (_options, context) => sync({ dataFolder: context.home, setting: context.syncSetting }),
   naming: (options) => naming(typeof options.model === "string" && options.model.trim() !== "" ? { model: options.model.trim() } : {}),
   show: (_options, context) => show({ dataFolder: context.home }),
+  dashboards: (_options, context) => dashboards({ dataFolder: context.home, trusted: context.trusted }),
   browser: (_options, context) => browser({ dataFolder: context.home }),
   github: () => github(),
   openrouter: (_options, context) => openrouter({ env: context.env }),
@@ -208,7 +210,7 @@ const BUILT_IN: Record<string, (options: Record<string, unknown>, context: Conte
 // default: Chrome is on most computers, and without one its tool says how
 // to get one.
 // `undo` comes after `permissions`, so a call that is refused is not recorded.
-const DEFAULT: Entry[] = ["files", "shell", "jobs", "permissions", "undo", "models", "ask", "subagents", "skills", "instructions", "web", "sync", "naming", "show", "browser", "github", "openrouter"]
+const DEFAULT: Entry[] = ["files", "shell", "jobs", "permissions", "undo", "models", "ask", "subagents", "skills", "instructions", "web", "sync", "naming", "show", "dashboards", "browser", "github", "openrouter"]
 
 // The permissions plugin as the settings describe it. A project's own mode
 // wins over the global one, and its rules come after the global ones.

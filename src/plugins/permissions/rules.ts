@@ -228,6 +228,14 @@ export function actsOf(call: CheckedToolCall, folder: string | null): Act[] {
     const commands = judged.map(({ part, names, outside }): Act => ({ action: "shell", target: part, inside: sure && !left && !outside, kind: "command", names }))
     return once([...commands, ...reachedBy(parts.map(seen), runsIn ?? homedir(), folder)])
   }
+  // Putting a dashboard in a workspace's tabs changes the project's settings
+  // file, so it is held to the rules for changing that file. A command it
+  // gives to start an app is one evie runs later by itself, with no one
+  // asked then, so it is held, now, to the rules for running it.
+  if (call.name === "dashboard") {
+    const start = text(call.input.start).trim()
+    return once([...path("edit", join(".evie", "evie.json")), ...(start === "" ? [] : actsOf({ ...call, name: "shell", input: { command: start } }, folder))])
+  }
   if (WEB_TOOLS.includes(call.name)) return [{ action: "web", target: text(call.input.url) || text(call.input.query), kind: "other" }]
   return [{ action: call.name, target: "", kind: "other" }]
 }
@@ -394,6 +402,13 @@ export function questionFor(call: CheckedToolCall, asking: readonly Act[], folde
     const page = fullPath(given, folder)
     const outside = isInside(folder, page) ? "" : ", which is outside the project"
     return `Let evie open ${shown(page, folder)} in a browser${outside}? The page can load the files in ${shown(dirname(page), folder)} and the folders inside it, except hidden ones.`
+  }
+  if (call.name === "dashboard") {
+    const name = typeof call.input.name === "string" ? call.input.name.trim() : ""
+    const start = typeof call.input.start === "string" ? call.input.start.trim() : ""
+    const what = call.input.remove === true ? `take the tab "${name}" out of this workspace's tabs` : `put the tab "${name}" in this workspace's tabs`
+    const changes = "It changes the project's settings file, .evie/evie.json"
+    return start === "" ? `Let evie ${what}? ${changes}.` : `Let evie ${what}? ${changes}, and gives evie this command to run by itself whenever the tab is opened:\n\n  ${start}`
   }
   if (asking[0]?.kind === "path") {
     const doing = READ_TOOLS.includes(call.name) ? "read" : "change"
