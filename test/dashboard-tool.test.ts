@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { readDashboards } from "../src/core/dashboards.ts"
 import { dashboards } from "../src/plugins/dashboards.ts"
+import { changeOwnSettings } from "../src/settings-files.ts"
 import { say, startEvie, stored } from "./support/harness.ts"
 import { scriptedProvider, type ScriptedReply } from "./support/scripted-provider.ts"
 
@@ -20,7 +21,9 @@ async function start(options: { trusted?: boolean; project?: boolean } = {}) {
   const home = await realpath(await mkdtemp(join(tmpdir(), "evie-home-")))
   cleanups.push(() => rm(home, { recursive: true, force: true }))
   const script: ScriptedReply[] = []
-  const run = await startEvie([scriptedProvider(script).plugin, dashboards({ dataFolder: home, trusted: () => options.trusted !== false })], { home })
+  // The settings file is changed as evie's own settings code changes it.
+  const plugin = dashboards({ dataFolder: home, trusted: () => options.trusted !== false, change: (folder, change) => changeOwnSettings(folder, home, change) })
+  const run = await startEvie([scriptedProvider(script).plugin, plugin], { home })
   cleanups.push(run.stop)
   const folder = await realpath(run.projectFolder)
   // Has the model call the tool, in a session, and gives back what the tool said, as the model reads it.
@@ -28,6 +31,12 @@ async function start(options: { trusted?: boolean; project?: boolean } = {}) {
     script.push({ text: [], calls: [{ name: "dashboard", input }] }, { text: ["Done."] })
     await say(run, "Put it in a tab", session)
     return stored(run.events).findLast((event) => event.type === "tool_result")!.body.text
+  }
+  // Has the model make several calls in one step, which run at the same time.
+  async function callAtOnce(inputs: Record<string, unknown>[]) {
+    script.push({ text: [], calls: inputs.map((input) => ({ name: "dashboard", input })) }, { text: ["Done."] })
+    await say(run, "Put them in tabs")
+    return stored(run.events).flatMap((event) => (event.type === "tool_result" ? [event.body.text] : [])).slice(-inputs.length)
   }
   const put = async (name: string, text = "<!doctype html><title>A page</title>") => {
     await mkdir(join(folder, name, ".."), { recursive: true })
@@ -37,7 +46,7 @@ async function start(options: { trusted?: boolean; project?: boolean } = {}) {
   const settings = async () => JSON.parse(await readFile(settingsFile, "utf8")) as Record<string, unknown>
   // The workspace's tabs, as the web UI is given them.
   const tabs = async () => readDashboards((await settings()).dashboards, folder, home)
-  return { run, home, folder, call, put, settingsFile, settings, tabs }
+  return { run, home, folder, call, callAtOnce, put, settingsFile, settings, tabs }
 }
 
 test("a page in the workspace's .evie folder is put in its tabs, and what else its settings file holds is kept", async () => {
@@ -55,24 +64,20 @@ test("a page in the workspace's .evie folder is put in its tabs, and what else i
   expect(await tabs()).toEqual([{ id: "health", name: "Health", kind: "static", path: "dashboards/health/index.html" }])
 })
 
-test("a page outside the .evie folder is not added, and the model is told where a dashboard's page lives", async () => {
-  const { call, put, settingsFile } = await start()
+test("a page outside the .evie folder, or one that is not there, is not added, and the model is told where a dashboard's page lives", async () => {
+  const { call, put, folder, settingsFile } = await start()
   await put("dashboard/index.html")
+  await mkdir(join(folder, ".evie"), { recursive: true })
 
-  expect(await call({ name: "Health", path: "dashboard/index.html" })).toBe(
-    "Not done: dashboard/index.html is not in the project's .evie folder. A dashboard's page lives there, with the files it needs beside it. " +
-      "Put them in .evie/dashboards/<name>/, with relative paths between them, and call dashboard again with that path.",
-  )
-  expect(await call({ name: "Health", path: "../elsewhere/index.html" })).toStartWith("Not done: ../elsewhere/index.html is not in the project's .evie folder.")
-  expect(await Bun.file(settingsFile).exists()).toBe(false)
-})
-
-test("a page that is not there is not added, in the words its tab would have shown", async () => {
-  const { call, settingsFile } = await start()
-
-  expect(await call({ name: "Health", path: ".evie/dashboards/health/index.html" })).toBe(
-    'Not done: There is no file "dashboards/health/index.html" in this project\'s .evie folder. A static dashboard\'s "path" is an HTML file inside it.',
-  )
+  const WHERE =
+    "A dashboard's page lives in the project's .evie folder, with the files it needs beside it: build it in .evie/dashboards/<name>/, " +
+    "with relative paths between its files, and call dashboard again with its path."
+  expect(await call({ name: "Health", path: "dashboard/index.html" })).toBe(`Not done: dashboard/index.html is not in the project's .evie folder. ${WHERE}`)
+  // A link out of .evie is taken for the file it leads to.
+  await symlink(join(folder, "dashboard"), join(folder, ".evie", "linked"))
+  expect(await call({ name: "Health", path: ".evie/linked/index.html" })).toBe(`Not done: .evie/linked/index.html is not in the project's .evie folder. ${WHERE}`)
+  // A page that is not there yet says so, and where to build it.
+  expect(await call({ name: "Health", path: ".evie/dashboards/health/index.html" })).toBe(`Not done: there is no file .evie/dashboards/health/index.html. ${WHERE}`)
   expect(await Bun.file(settingsFile).exists()).toBe(false)
 })
 
@@ -136,10 +141,47 @@ test("a settings file that cannot be read as settings is left as it is", async (
   await put(".evie/dashboards/health/index.html")
   await writeFile(settingsFile, "{ not json")
 
-  expect(await call({ name: "Health", path: ".evie/dashboards/health/index.html" })).toBe(
-    "Not done: this project's settings file, .evie/evie.json, cannot be read as settings, so it was left as it is. Tell the owner, who can fix it.",
-  )
+  const said = await call({ name: "Health", path: ".evie/dashboards/health/index.html" })
+  expect(said).toStartWith(`Not done: ${settingsFile} is not valid JSON`)
+  expect(said).toEndWith(". The settings file was left as it is. Tell the owner, who can fix it.")
   expect(await readFile(settingsFile, "utf8")).toBe("{ not json")
+})
+
+test("a settings file that is a link is not written through", async () => {
+  const { call, put, folder, settingsFile } = await start()
+  await put(".evie/dashboards/health/index.html")
+  await writeFile(join(folder, "shared.json"), "{}\n")
+  await symlink(join(folder, "shared.json"), settingsFile)
+
+  expect(await call({ name: "Health", path: ".evie/dashboards/health/index.html" })).toBe(
+    "Not done: This project's settings file, .evie/evie.json, is a link, which evie does not write through. The settings file was left as it is. Tell the owner, who can fix it.",
+  )
+  expect(await readFile(join(folder, "shared.json"), "utf8")).toBe("{}\n")
+})
+
+test("a tab that is changed keeps what else its entry holds, such as the id that is its address", async () => {
+  const { call, put, settingsFile, settings, tabs } = await start()
+  await put(".evie/dashboards/health/index.html")
+  await put(".evie/dashboards/health/v2.html")
+  await writeFile(settingsFile, JSON.stringify({ dashboards: [{ id: "hq", name: "Health", path: "dashboards/health/index.html", note: "mine" }] }))
+
+  await call({ name: "Health", path: ".evie/dashboards/health/v2.html" })
+  expect((await settings()).dashboards).toEqual([{ id: "hq", name: "Health", path: "dashboards/health/v2.html", note: "mine" }])
+  expect(await tabs()).toEqual([{ id: "hq", name: "Health", kind: "static", path: "dashboards/health/v2.html" }])
+
+  // From a page to an app: the page's path goes, and the id stays.
+  await call({ name: "Health", url: "http://localhost:8931" })
+  expect((await settings()).dashboards).toEqual([{ id: "hq", name: "Health", url: "http://localhost:8931", note: "mine" }])
+})
+
+test("tabs added at the same time are all kept", async () => {
+  const { callAtOnce, put, tabs } = await start()
+  for (const name of ["a", "b", "c", "d"]) await put(`.evie/dashboards/${name}/index.html`)
+
+  const said = await callAtOnce(["a", "b", "c", "d"].map((name) => ({ name, path: `.evie/dashboards/${name}/index.html` })))
+
+  expect(said.every((each) => each.startsWith("Added the tab"))).toBe(true)
+  expect((await tabs()).map((tab) => tab.name).toSorted()).toEqual(["a", "b", "c", "d"])
 })
 
 test("in a project the owner has not trusted, the tab is written and the model is told it is not shown yet", async () => {

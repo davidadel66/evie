@@ -60,7 +60,13 @@ export function createGuard(options: GuardOptions = {}): (call: CheckedToolCall,
     const skills = options.definitionsCanBeWritten ? data : undefined
     // What a session showed with no project to keep it in, it may show again.
     const shownAgain = (path: string) => call.name === "show" && session !== undefined && isAbsolute(path) && isSavedOutput(data, session, path, parent)
-    const reason = call.name === "shell" ? shellReason(call, privateFolders, folder, skills) : fileReason(call, privateFolders, folder, shownAgain)
+    // The command a dashboard gives to start its app is one evie runs later
+    // by itself, so it is held, now, to what a command is held to.
+    const start = call.name === "dashboard" && typeof call.input.start === "string" ? call.input.start.trim() : ""
+    const reason =
+      call.name === "shell"
+        ? shellReason(call, privateFolders, folder, skills)
+        : ((start === "" ? undefined : shellReason({ ...call, name: "shell", input: { command: start } }, privateFolders, folder, skills)) ?? fileReason(call, privateFolders, folder, shownAgain))
     if (reason === undefined) return undefined
     return `Blocked by the guard: ${reason} The command was not run. If the owner wants this done, they can run it themselves.`
   }

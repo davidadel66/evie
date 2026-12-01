@@ -1,8 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
-import { isAbsolute, join, relative, resolve, sep } from "node:path"
+import { isAbsolute, relative, resolve, sep } from "node:path"
 import { readDashboards } from "../core/dashboards.ts"
 import { dataFolder } from "../core/evie.ts"
-import { storageFolder } from "../core/storage.ts"
+import { realNow, storageFolder } from "../core/storage.ts"
 import type { Plugin, Tool } from "../core/types.ts"
 
 // The built-in dashboards plugin. It adds one tool, dashboard, with which
@@ -11,16 +10,26 @@ import type { Plugin, Tool } from "../core/types.ts"
 //
 // A workspace's dashboards are the `dashboards` list in its project's
 // `.evie/evie.json`, which the core reads (core/dashboards.ts). The tool
-// writes one entry of that list and nothing else in the file. The same file
-// can add plugins and switch off the guard, so the model is given this
+// changes one entry of that list and nothing else in the file. The same
+// file can add plugins and switch off the guard, so the model is given this
 // instead of a reason to edit it by hand. An entry is checked first, as the
 // web UI will read it, and one that would not work is not written: the tool
 // says what to fix.
+//
+// The file is changed through what is passed in as `change`, which is how
+// evie's own settings code changes it, so that the tool and the owner's
+// settings window never write over each other.
 //
 // How a dashboard should be built and look is not said here. That is the
 // owner's own, for a skill of theirs.
 
 export type DashboardsOptions = {
+  // Changes a project's own settings file, by the project's folder: the
+  // file is read again, `change` is given what it holds to alter, and it is
+  // replaced in one step. A `change` that throws leaves the file as it was.
+  // Throws, saying why, when the file cannot be read as settings or cannot
+  // be written.
+  change: (folder: string, change: (settings: { dashboards?: unknown }) => void | Promise<void>) => Promise<void>
   // The folder evie keeps its state in. Defaults to the usual place.
   dataFolder?: string
   // Whether the owner has trusted a project, by its folder. A project's
@@ -28,9 +37,17 @@ export type DashboardsOptions = {
   trusted?: (folder: string) => boolean
 }
 
-type Entry = { name: string; path?: string; url?: string; start?: string }
+// A tab as the settings file keeps it: a page, by its path inside `.evie`, or an app.
+type Tab = { name: string; path: string } | { name: string; url: string; start?: string }
 
-export function dashboards(options: DashboardsOptions = {}): Plugin {
+// What is wrong with a call, in words for the model. Thrown inside a change
+// to the settings file, it leaves the file as it was.
+class NotDone extends Error {}
+
+const given = (value: unknown) => (typeof value === "string" ? value.trim() : "")
+const nameOf = (listed: unknown) => (typeof listed === "object" && listed !== null ? given((listed as { name?: unknown }).name) : "")
+
+export function dashboards(options: DashboardsOptions): Plugin {
   const home = options.dataFolder ?? dataFolder({})
   const trusted = options.trusted ?? (() => true)
 
@@ -58,39 +75,45 @@ export function dashboards(options: DashboardsOptions = {}): Plugin {
     async run(input, context) {
       const folder = context.folder
       if (folder === null) return "Not done: a dashboard belongs to a workspace, and this session has no project. Work in a project's session to give it one."
-      const evie = storageFolder(folder, home)
-      if (evie === undefined) return "Not done: this project's .evie folder is not one evie keeps files in, so it cannot hold a dashboard. Tell the owner."
-      const name = typeof input.name === "string" ? input.name.trim() : ""
+      const name = given(input.name)
       if (name === "") return 'Not done: `name` is the tab\'s name, as the owner sees it, such as "Health".'
-
-      const file = join(evie, "evie.json")
-      const settings = await read(file)
-      if (settings === undefined) return "Not done: this project's settings file, .evie/evie.json, cannot be read as settings, so it was left as it is. Tell the owner, who can fix it."
-      const listed = settings.dashboards ?? []
-      if (!Array.isArray(listed)) return 'Not done: in this project\'s settings file, .evie/evie.json, "dashboards" is not a list, so it was left as it is. Tell the owner, who can fix it.'
-      const sameName = (each: unknown) => typeof (each as Entry | null)?.name === "string" && (each as Entry).name.trim().toLowerCase() === name.toLowerCase()
-      const at = listed.findIndex(sameName)
       // Said after a change, when the tab will not be seen yet.
-      const untrusted = trusted(folder) ? "" : " This project's settings are not trusted yet, so its tabs are not shown: tell the owner, who can trust it in evie's settings."
+      const notShownYet = trusted(folder) ? "" : " This project's settings are not trusted yet, so its tabs are not shown: tell the owner, who can trust it in evie's settings."
 
-      if (input.remove === true) {
-        if (at === -1) return `Not done: there is no tab named "${name}". ${namesOf(listed)}`
-        await write(file, { ...settings, dashboards: listed.toSpliced(at, 1) })
-        return `Took the tab "${name}" away. Its files are where they were.${untrusted}`
+      let done = ""
+      try {
+        await options.change(folder, async (settings) => {
+          const listed = settings.dashboards ?? []
+          if (!Array.isArray(listed)) throw new NotDone('Not done: in this project\'s settings file, .evie/evie.json, "dashboards" is not a list, so it was left as it is. Tell the owner, who can fix it.')
+          const at = listed.findIndex((each) => nameOf(each).toLowerCase() === name.toLowerCase())
+
+          if (input.remove === true) {
+            if (at === -1) throw new NotDone(`Not done: there is no tab named "${name}". ${namesOf(listed)}`)
+            settings.dashboards = listed.toSpliced(at, 1)
+            done = `Took the tab "${name}" away. Its files are where they were.`
+            return
+          }
+
+          const tab = tabFor(name, input, folder, home)
+          // Checked as the web UI will read it, so that a tab that would only say what is wrong with it is never added.
+          const [read] = await readDashboards([tab], folder, home)
+          if (read?.kind === "invalid") throw new NotDone(`Not done: ${read.error}`)
+          // A tab that is changed keeps what else its entry holds, such as an id of its own, which is its address.
+          const { path: _path, url: _url, start: _start, ...kept } = at === -1 || typeof listed[at] !== "object" ? {} : (listed[at] as Record<string, unknown>)
+          settings.dashboards = at === -1 ? [...listed, tab] : listed.with(at, { ...kept, ...tab })
+
+          const shows =
+            "path" in tab
+              ? `It shows .evie/${tab.path} as the file is each time the tab is opened, so to change what the owner sees, change the file.`
+              : `It shows the app at ${tab.url}${tab.start === undefined ? ", which has to be running" : `, which evie starts with "${tab.start}" when the tab is opened`}.`
+          done = `${at === -1 ? "Added" : "Changed"} the tab "${name}" ${at === -1 ? "to" : "of"} this workspace. ${shows} The owner sees ${at === -1 ? "the new tab" : "the change"} when they open or reload the workspace.`
+        })
+      } catch (cause) {
+        if (cause instanceof NotDone) return cause.message
+        // The settings file could not be read as settings, or could not be written.
+        return `Not done: ${(cause instanceof Error ? cause.message : String(cause)).replace(/\.$/, "")}. The settings file was left as it is. Tell the owner, who can fix it.`
       }
-
-      const made = entryFor(name, input, folder, evie)
-      if (typeof made === "string") return made
-      // Checked as the web UI will read it, so that a tab that would only say what is wrong with it is never added.
-      const [checked] = await readDashboards([made], folder, home)
-      if (checked?.kind === "invalid") return `Not done: ${checked.error}`
-      await write(file, { ...settings, dashboards: at === -1 ? [...listed, made] : listed.with(at, made) })
-
-      const shows =
-        made.path !== undefined
-          ? `It shows .evie/${made.path} as the file is each time the tab is opened, so to change what the owner sees, change the file.`
-          : `It shows the app at ${made.url}${made.start === undefined ? ", which has to be running" : `, which evie starts with "${made.start}" when the tab is opened`}.`
-      return `${at === -1 ? "Added" : "Changed"} the tab "${name}" ${at === -1 ? "to" : "of"} this workspace. ${shows} The owner sees ${at === -1 ? "the new tab" : "the change"} when they open or reload the workspace.${untrusted}`
+      return `${done}${notShownYet}`
     },
   }
 
@@ -102,48 +125,26 @@ export function dashboards(options: DashboardsOptions = {}): Plugin {
   }
 }
 
-// The entry a call asks for, as the settings file keeps it, or what is wrong with the call.
-function entryFor(name: string, input: Record<string, unknown>, folder: string, evie: string): Entry | string {
-  const path = typeof input.path === "string" ? input.path.trim() : ""
-  const url = typeof input.url === "string" ? input.url.trim() : ""
-  const start = typeof input.start === "string" ? input.start.trim() : ""
-  if ((path === "") === (url === "")) {
-    return "Not done: give `path`, for a page in the project's .evie folder, or `url`, for an app on this computer, and not both."
-  }
+// The tab a call asks for, as the settings file keeps it.
+function tabFor(name: string, input: Record<string, unknown>, folder: string, home: string): Tab {
+  const [path, url, start] = [given(input.path), given(input.url), given(input.start)]
+  if ((path === "") === (url === "")) throw new NotDone("Not done: give `path`, for a page in the project's .evie folder, or `url`, for an app on this computer, and not both.")
   if (url !== "") return { name, url, ...(start !== "" && { start }) }
-  if (start !== "") return "Not done: `start` goes with `url`, for an app. A page given by `path` needs nothing started."
+  if (start !== "") throw new NotDone("Not done: `start` goes with `url`, for an app. A page given by `path` needs nothing started.")
+
+  const where = "A dashboard's page lives in the project's .evie folder, with the files it needs beside it: build it in .evie/dashboards/<name>/, with relative paths between its files, and call dashboard again with its path."
+  const evie = storageFolder(folder, home)
+  if (evie === undefined) throw new NotDone("Not done: this project's .evie folder is not one evie keeps files in, so it cannot hold a dashboard. Tell the owner.")
+  // The file as it really is, so that a path is taken for what it leads to, whatever its spelling.
+  const file = realNow(isAbsolute(path) ? path : resolve(folder, path))
+  if (file === undefined) throw new NotDone(`Not done: there is no file ${path}. ${where}`)
   // The settings file keeps a page by its path inside .evie.
-  const inside = relative(evie, isAbsolute(path) ? path : resolve(folder, path))
-  if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
-    return (
-      `Not done: ${path} is not in the project's .evie folder. A dashboard's page lives there, with the files it needs beside it. ` +
-      "Put them in .evie/dashboards/<name>/, with relative paths between them, and call dashboard again with that path."
-    )
-  }
+  const inside = relative(evie, file)
+  if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw new NotDone(`Not done: ${path} is not in the project's .evie folder. ${where}`)
   return { name, path: inside.split(sep).join("/") }
 }
 
 const namesOf = (listed: readonly unknown[]) => {
-  const names = listed.flatMap((each) => (typeof (each as Entry | null)?.name === "string" ? [`"${(each as Entry).name}"`] : []))
-  return names.length === 0 ? "This workspace has no tabs of its own." : `Its tabs are: ${names.join(", ")}.`
-}
-
-// A project's settings file as it is now: nothing in it when there is none
-// yet, and undefined when what is there is not settings.
-async function read(file: string): Promise<Record<string, unknown> | undefined> {
-  const text = await readFile(file, "utf8").catch((cause: { code?: string }) => (cause.code === "ENOENT" ? "{}" : undefined))
-  if (text === undefined) return undefined
-  try {
-    const settings: unknown = JSON.parse(text)
-    return typeof settings === "object" && settings !== null && !Array.isArray(settings) ? (settings as Record<string, unknown>) : undefined
-  } catch {
-    return undefined
-  }
-}
-
-// Written whole under another name first, so the file is never found half written.
-async function write(file: string, settings: Record<string, unknown>): Promise<void> {
-  await mkdir(join(file, ".."), { recursive: true })
-  await writeFile(`${file}.new`, `${JSON.stringify(settings, null, 2)}\n`)
-  await rename(`${file}.new`, file)
+  const names = listed.map(nameOf).filter((name) => name !== "")
+  return names.length === 0 ? "This workspace has no tabs of its own." : `Its tabs are: ${names.map((name) => `"${name}"`).join(", ")}.`
 }

@@ -61,9 +61,9 @@ export type Act = {
   // For a read: whether it is a file a command names, which is the command's
   // to decide, outside auto mode.
   byCommand?: boolean
-  // For working outside: it is in the home folder or the root itself, which
-  // is asked about each time, with no always answer, since one would cover
-  // nearly everything.
+  // It is asked about each time, with no always answer: working in the
+  // home folder or the root itself, since one would cover nearly
+  // everything, and putting a dashboard in a workspace's tabs.
   noAlways?: boolean
 }
 
@@ -232,9 +232,13 @@ export function actsOf(call: CheckedToolCall, folder: string | null): Act[] {
   // file, so it is held to the rules for changing that file. A command it
   // gives to start an app is one evie runs later by itself, with no one
   // asked then, so it is held, now, to the rules for running it.
+  // There is no always answer for it: a tab is put there once, and the
+  // answer would cover every change to the project's files, or every
+  // command like the one given.
   if (call.name === "dashboard") {
     const start = text(call.input.start).trim()
-    return once([...path("edit", join(".evie", "evie.json")), ...(start === "" ? [] : actsOf({ ...call, name: "shell", input: { command: start } }, folder))])
+    const acts = [...path("edit", join(".evie", "evie.json")), ...(start === "" ? [] : actsOf({ ...call, name: "shell", input: { command: start } }, folder))]
+    return once(acts).map((act) => ({ ...act, noAlways: true }))
   }
   if (WEB_TOOLS.includes(call.name)) return [{ action: "web", target: text(call.input.url) || text(call.input.query), kind: "other" }]
   return [{ action: call.name, target: "", kind: "other" }]
@@ -404,9 +408,11 @@ export function questionFor(call: CheckedToolCall, asking: readonly Act[], folde
     return `Let evie open ${shown(page, folder)} in a browser${outside}? The page can load the files in ${shown(dirname(page), folder)} and the folders inside it, except hidden ones.`
   }
   if (call.name === "dashboard") {
-    const name = typeof call.input.name === "string" ? call.input.name.trim() : ""
-    const start = typeof call.input.start === "string" ? call.input.start.trim() : ""
-    const what = call.input.remove === true ? `take the tab "${name}" out of this workspace's tabs` : `put the tab "${name}" in this workspace's tabs`
+    // On one line, whatever it holds, so that a name cannot pass for more of the question.
+    const given = (value: unknown) => (typeof value === "string" ? value.trim().split(/\s+/).join(" ") : "")
+    const [name, page, url, start] = [given(call.input.name), given(call.input.path), given(call.input.url), typeof call.input.start === "string" ? call.input.start.trim() : ""]
+    const showing = page !== "" ? `, showing ${page}` : url !== "" ? `, showing the app at ${url}` : ""
+    const what = call.input.remove === true ? `take the tab "${name}" out of this workspace's tabs` : `put the tab "${name}" in this workspace's tabs${showing}`
     const changes = "It changes the project's settings file, .evie/evie.json"
     return start === "" ? `Let evie ${what}? ${changes}.` : `Let evie ${what}? ${changes}, and gives evie this command to run by itself whenever the tab is opened:\n\n  ${start}`
   }

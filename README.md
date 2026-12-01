@@ -821,6 +821,10 @@ session list or the session details. The page then has three other columns:
       { "name": "Cash flow", "url": "http://127.0.0.1:3456/", "start": "bun run serve" } ] }
   ```
 
+  evie adds one itself with its `dashboard` tool, when you ask it to build a
+  dashboard: the tool writes the entry, after checking it as the page will
+  read it, and changes nothing else in the file.
+
   A live dashboard's app is started, in the project's folder, when its tab
   opens; one already answering at its address is used as it is and never
   stopped. The open tab asks for it again every 30 seconds, which keeps it
@@ -1454,6 +1458,7 @@ a list, the fifteen built-in ones load:
 | `web` | `web_search` and `web_fetch` |
 | `sync` | The backing up of a project's `.evie` folder, and the `/sync` command |
 | `naming` | A name for each session, written by a small model from its first message |
+| `dashboards` | `dashboard`, with which evie puts a page it built in its workspace's tabs |
 | `github` | The pull request of a project's branch, read with the GitHub CLI for the web app's session details and diffs |
 | `openrouter` | The connection to models through OpenRouter |
 

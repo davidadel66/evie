@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test"
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { files, shell, show, sync, type Plugin } from "../src/index.ts"
+import { dashboards, files, shell, show, sync, type Plugin } from "../src/index.ts"
+import { changeOwnSettings } from "../src/settings-files.ts"
 import { git, ran } from "./support/git.ts"
 import { say, startEvie } from "./support/harness.ts"
 import { scriptedProvider, type ScriptedReply } from "./support/scripted-provider.ts"
@@ -118,7 +119,8 @@ async function start(
     signal: stopped.signal,
   })
   const model = scriptedProvider(scriptFor ? await scriptFor(projectFolder) : (options.script ?? []))
-  const run = await startEvie([model.plugin, files(), shell(), show({ dataFolder: home }), plugin], { home, projectFolder })
+  const tabs = dashboards({ dataFolder: home, change: (folder, change) => changeOwnSettings(folder, home, change) })
+  const run = await startEvie([model.plugin, files(), shell(), show({ dataFolder: home }), tabs, plugin], { home, projectFolder })
   cleanups.push(run.stop)
   const evieFolder = join(projectFolder, ".evie")
   const syncNow = async () => (await run.evie.send({ type: "run_command", session: run.session, name: "sync", args: "" })).text
@@ -375,6 +377,15 @@ test("a file shown is kept in .evie/, which is a reason to sync", async () => {
   await commitsReach(github, name, 1)
 
   expect((await github.commits(name))[0]!.files).toEqual(["evie.json", expect.stringMatching(/^shown\/\d{4}-\d{2}-\d{2}\/chart\.md$/)])
+})
+
+test("a dashboard put in the workspace's tabs changes the settings file in .evie/, which is a reason to sync", async () => {
+  const { run, github, name } = await start({ after: 50, script: [...turn({ name: "dashboard", input: { name: "Health", url: "http://127.0.0.1:5173" } })] })
+
+  await say(run, "put it in a tab")
+  await commitsReach(github, name, 1)
+
+  expect((await github.commits(name))[0]!.files).toEqual(["evie.json"])
 })
 
 test("once an hour, what changed in .evie/ is synced whatever Evie did, as when the owner edits a file there himself", async () => {

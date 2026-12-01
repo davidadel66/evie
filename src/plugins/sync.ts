@@ -383,10 +383,11 @@ const EMPTY_IS_NONE = /^(credential\.(.+\.)?helper|core\.sshcommand|core\.askpas
 const PLAIN_NAME = /^(?!-)[\w.-]+(\/[\w.-]+)?$/
 // Whether a tool call may have changed something in the project's `.evie/`
 // folder: a file tool that names a file in it; any command, since what a
-// command changes cannot be told from its text; or showing a file, which
-// keeps a copy there.
+// command changes cannot be told from its text; showing a file, which
+// keeps a copy there; or putting a dashboard in the workspace's tabs, which
+// changes the settings file there.
 function changesEvie(call: CheckedToolCall, folder: string): boolean {
-  if (call.name === "shell" || call.name === "show" || call.name === "screenshot") return true
+  if (call.name === "shell" || call.name === "show" || call.name === "screenshot" || call.name === "dashboard") return true
   if (!FILE_TOOLS.includes(call.name)) return false
   const named = call.name === "patch" ? patchFiles(String(call.input.patchText ?? "")) : typeof call.input.path === "string" ? [call.input.path] : []
   const evie = realPath(join(folder, ".evie"))

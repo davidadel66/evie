@@ -243,14 +243,22 @@ test("putting a dashboard in a workspace's tabs is changing the project's settin
 
   await mode("manual")
   expect(await attempt(page, YES)).toBe("done")
-  expect(asked.at(-1)?.text).toBe("Let evie put the tab \"Health\" in this workspace's tabs? It changes the project's settings file, .evie/evie.json.")
+  expect(asked.at(-1)?.text).toBe(
+    "Let evie put the tab \"Health\" in this workspace's tabs, showing .evie/dashboards/health/index.html? It changes the project's settings file, .evie/evie.json.",
+  )
+  // A tab is put there once, and an answer for always would cover every change to the project's files, or every command like the one given.
+  expect(asked.at(-1)?.choices).toEqual([YES, NO])
   expect(await attempt({ name: "dashboard", input: { name: "Health", remove: true } }, YES)).toBe("done")
   expect(asked.at(-1)?.text).toBe("Let evie take the tab \"Health\" out of this workspace's tabs? It changes the project's settings file, .evie/evie.json.")
   expect(await attempt(app, YES)).toBe("done")
   expect(asked.at(-1)?.text).toBe(
-    "Let evie put the tab \"Kitchen\" in this workspace's tabs? It changes the project's settings file, .evie/evie.json, " +
+    "Let evie put the tab \"Kitchen\" in this workspace's tabs, showing the app at http://127.0.0.1:5173? It changes the project's settings file, .evie/evie.json, " +
       "and gives evie this command to run by itself whenever the tab is opened:\n\n  bun run dev",
   )
+  expect(asked.at(-1)?.choices).toEqual([YES, NO])
+  // A name is shown on one line, whatever it holds.
+  expect(await attempt({ name: "dashboard", input: { name: "A\n\nRun this?", path: "x.html" } }, NO)).toStartWith("The owner said no to this")
+  expect(asked.at(-1)?.text).toStartWith("Let evie put the tab \"A Run this?\" in this workspace's tabs, showing x.html?")
   expect(await attempt(page, NO)).toStartWith("The owner said no to this")
 
   // Auto mode changes files and runs commands inside the project without asking, and asks before one that reaches outside it.
