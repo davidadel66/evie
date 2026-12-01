@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { dataFolder } from "../core/evie.ts"
-import type { Children, JobWork, Plugin, ToolContext } from "../core/types.ts"
+import type { Children, JobWork, Plugin, SubagentIdle, ToolContext } from "../core/types.ts"
 import { entriesOf, foldersFor, readsOnly, splitHeader, textOf, tidyName } from "./definitions.ts"
 
 // The built-in subagents plugin. It lets the model hand a piece of work to
@@ -90,35 +90,61 @@ export function subagents(options: SubagentsOptions = {}): Plugin {
           ? `${MOST_AT_ONCE} subagents are already working, which is the most at once. Wait for one to report before starting another.`
           : undefined
 
-      // A subagent's round of work, as a job. The model is told its report
-      // when the round ends.
-      const round = (child: string, children: Children, title: string): JobWork => {
+      // A subagent's round of work, as a job: from when it is started, or
+      // sent a message, until it is idle with nothing of its own left
+      // running. As in OpenCode, the model is told what the subagent reports
+      // each time it goes idle. While background jobs of its own still run
+      // the round goes on, so that it stays listed and can be stopped, and
+      // one of those jobs ending wakes it for a turn whose report is told too.
+      // `resumed` is for a round an earlier run of Evie left.
+      const round = (child: string, children: Children, title: string, resumed = false): JobWork => {
         const entry = { stopped: false }
         following.set(child, entry)
+        let tellNow: (text: string) => void = () => {}
+        let id = ""
+        const again = `To send this subagent a further message, use subagent_send with the id "${child}".`
+        const said = ({ reply, ended, error }: SubagentIdle) => {
+          if (ended === "completed") return `Its report:\n\n${reply || "(It ended without saying anything.)"}`
+          const why = ended === "cancelled" ? "It was stopped before it finished." : `It failed: ${(error ?? "no reason was given").replace(/\.$/, "")}.`
+          return `${why}${reply ? ` The last thing it said:\n\n${reply}` : ""}`
+        }
+        const work = async () => {
+          try {
+            // One that was idle when Evie restarted had reported before.
+            let reported = resumed && !children.busy(child)
+            while (true) {
+              const idle = await children.whenIdle(child)
+              // One that was stopped had what it left running stopped with it.
+              if (idle.running.length === 0 || idle.ended === "cancelled" || entry.stopped) {
+                if (idle.ended === "completed") return `${said(idle)}\n\n${again}`
+                throw new Error(`${said(idle)}\n\n${again}`)
+              }
+              const left = idle.running.map((job) => job.title).join(", ")
+              if (!reported) {
+                tellNow(
+                  `${said(idle)}\n\nIt left background work of its own running: ${left}. It is woken when one ends, and you are told what it reports then. ` +
+                    `To stop it and that work, use job_stop with the id "${id}".\n\n${again}`,
+                )
+              }
+              reported = false
+              if (!(await children.whenWoken(child))) return `It has nothing more to report: the background work it had left running has ended.\n\n${again}`
+            }
+          } finally {
+            // In the same step as the round is found to be over, so that a
+            // message sent a moment later starts a round and is not lost.
+            if (following.get(child) === entry) following.delete(child)
+          }
+        }
         return {
           kind: "subagent",
           title,
           keep: { child },
           subagent: child,
-          done: children
-            .whenIdle(child)
-            .finally(() => {
-              if (following.get(child) === entry) following.delete(child)
-            })
-            .then(({ reply, ended, error, running }) => {
-              const again = `To send this subagent a further message, use subagent_send with the id "${child}".`
-              // What it left running is said, as OpenCode says it: the report may not be its last.
-              const left =
-                running.length === 0
-                  ? ""
-                  : `It left background work of its own running: ${running.map((job) => `job ${job.id} (${job.title})`).join(", ")}. It is woken when one ends, and you are ` +
-                    "told if it then reports again. To stop what it left running, use job_stop with the id of this job.\n\n"
-              if (ended === "completed") return `Its report:\n\n${reply || "(It ended without saying anything.)"}\n\n${left}${again}`
-              // One that was stopped had what it left running stopped with it.
-              if (ended === "cancelled") throw new Error(`It was stopped before it finished.${reply ? ` The last thing it said:\n\n${reply}` : ""}\n\n${again}`)
-              const why = `It failed: ${(error ?? "no reason was given").replace(/\.$/, "")}.`
-              throw new Error(`${why}${reply ? ` The last thing it said:\n\n${reply}` : ""}\n\n${left}${again}`)
-            }),
+          done: work(),
+          reports: (tell, job) => {
+            tellNow = tell
+            id = job.id
+          },
           stop: () => {
             entry.stopped = true
             children.stop(child)
@@ -127,15 +153,10 @@ export function subagents(options: SubagentsOptions = {}): Plugin {
       }
       // A round is listed by what its subagent was started as, or, for one
       // started before Evie last restarted, by its name, from its task.
-      const titleOf = (child: string, children: Children) => `subagent: ${started.get(child) ?? children.name(child) ?? child}`
-      const follow = (child: string, context: ToolContext) => context.jobs.start(round(child, context.children, titleOf(child, context.children)))
+      const follow = (child: string, context: ToolContext) =>
+        context.jobs.start(round(child, context.children, `subagent: ${started.get(child) ?? context.children.name(child) ?? child}`))
       // A round an earlier run of Evie left, which the core has carried on.
-      host.jobKinds.add({
-        name: "subagent",
-        resume: (job, { children }) => round(String(job.keep.child), children, job.title),
-        // A turn the subagent began by itself is followed like any other round, unless one is being followed now.
-        follow: (child, { children }) => (following.has(child) ? undefined : round(child, children, titleOf(child, children))),
-      })
+      host.jobKinds.add({ name: "subagent", resume: (job, { children }) => round(String(job.keep.child), children, job.title, true) })
 
       host.on("before_request", async (request, context) => {
         const all = await agents()
@@ -251,10 +272,12 @@ export function subagents(options: SubagentsOptions = {}): Plugin {
           const message = typeof input.message === "string" ? input.message.trim() : ""
           if (message === "") return "The message was empty. Call subagent_send again with what to tell the subagent."
           // A round of work that is being followed, and has not been
-          // stopped, takes the message in and reports once. Otherwise the
-          // message starts a round, which counts towards how many may work at once.
+          // stopped, takes the message in, whether the subagent is in a turn
+          // or idle while work of its own goes on. Otherwise the message
+          // starts a round, which counts towards how many may work at once.
           const followed = following.get(child)
-          const joins = followed !== undefined && !followed.stopped && context.children.busy(child)
+          const joins = followed !== undefined && !followed.stopped
+          const working = context.children.busy(child)
           if (!joins) {
             const refusal = tooMany(context)
             if (refusal !== undefined) return refusal
@@ -264,7 +287,7 @@ export function subagents(options: SubagentsOptions = {}): Plugin {
           } catch (cause) {
             return `The message was not sent: ${cause instanceof Error ? cause.message : String(cause)} Use the id given when the subagent was started, or start a new one.`
           }
-          if (joins) return "The message was sent. The subagent was still working, and takes it in as it goes. You will be told its report when it has finished."
+          if (joins) return `The message was sent. The subagent ${working ? "was still working, and takes it in as it goes" : "was waiting on background work of its own, and takes it up now"}. You will be told its report when it has finished.`
           const job = follow(child, context)
           return `The message was sent, and the subagent is working on it as background job ${job.id}. You will be told its report when it has finished.`
         },

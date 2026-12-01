@@ -295,6 +295,11 @@ export type JobWork = {
   keep?: Record<string, unknown>
   // The session doing the work, when it is a subagent's round of work.
   subagent?: string
+  // Called once, when the work becomes a job, with a way to tell the model
+  // something while the work still goes on, and the job it has become. A
+  // subagent's round uses it to pass on what the subagent reports each time
+  // it goes idle with work of its own still running.
+  reports?(tell: (text: string) => void, job: Job): void
 }
 
 // A job number taken for work a tool call waits on, before it is a job: its
@@ -340,18 +345,13 @@ export type JobKind = {
   // The kind, as the plugin's work names it.
   name: string
   resume(job: JobRecord, context: { children: Children }): JobWork
-  // The work that follows a turn a subagent began by itself, as when a job
-  // of its own ended and woke it, so that the session that started it is
-  // told what it reports. Nothing when that turn is being followed
-  // already. Only the kind whose work is a subagent's round has this.
-  follow?(subagent: string, context: { children: Children }): JobWork | undefined
 }
 
 // ---- Subagents ----------------------------------------------------------------
 
 // A subagent that has gone idle: its last reply, how its last turn ended,
 // and the background jobs of its own that are still running. One of those
-// ending wakes it for a turn no one asked for; see `JobKind.follow`.
+// ending wakes it for a turn no one asked for.
 export type SubagentIdle = { reply: string; ended: "completed" | "error" | "cancelled"; error?: string; running: { id: string; title: string }[] }
 
 // How a tool starts and talks to subagents. A subagent is a child session:
@@ -370,6 +370,10 @@ export type Children = {
   // Settles when the subagent next goes idle: its turn has ended and no
   // message is waiting for it.
   whenIdle(child: string): Promise<SubagentIdle>
+  // For a subagent that is idle while jobs of its own still run: settles
+  // with true when it starts a turn, as when one of them ends or it is sent
+  // a message, and with false when none is left running and it is still idle.
+  whenWoken(child: string): Promise<boolean>
   // Whether the subagent is working now.
   busy(child: string): boolean
   // Stops what the subagent is doing.

@@ -280,58 +280,32 @@ test("a subagent can be stopped like any job, and one that fails says why", asyn
 const startsServer = [{ calls: [{ name: "shell", input: { command: "sleep 30", background: true } }] }]
 const inTime = (work: Promise<unknown>) => Promise.race([work.then(() => true), Bun.sleep(8000).then(() => false)])
 const notesOfChild = (run: Run) => ofChildren(run).flatMap((event) => (event.type === "note" ? [event.body.text] : []))
-// How each of the subagent's own jobs stood, each time one changed.
-const jobStatusesOfChild = (run: Run) => run.events.flatMap((event) => (event.type === "job" && event.session !== run.session ? [event.job.status] : []))
+// How the jobs of the main session, or of its subagent, stood each time one changed.
+const jobStatuses = (run: Run, whose: "parent" | "child") => run.events.flatMap((event) => (event.type === "job" && (event.session === run.session) === (whose === "parent") ? [event.job.status] : []))
+// Waits, an event at a time, until something has become so.
+const whenIt = async (run: Run, met: () => boolean) => {
+  while (!met()) await until(run, () => true)
+}
+const STILL_RUNNING = "Background job 1 (subagent: look into it) has reported, and is still running.\n\n"
 const LEFT_RUNNING =
-  "It left background work of its own running: job 1 (sleep 30). It is woken when one ends, and you are told if it then reports again. " +
-  "To stop what it left running, use job_stop with the id of this job.\n\n"
+  "It left background work of its own running: sleep 30. It is woken when one ends, and you are told what it reports then. " +
+  'To stop it and that work, use job_stop with the id "1".\n\n'
 
 // On 2026-11-30 a subagent left a web server running in the background and
 // ended its turn. Its report waited for the server to end, which it never
-// did, so the report never came. A subagent now reports each time it goes
-// idle, as OpenCode's does, and says what it left running.
-test("a subagent that leaves a background command running still reports when its turn ends, and says what is running", async () => {
-  const { run } = await start(
-    [{ calls: [hand("Serve the page.")] }, { text: "Started." }, { text: "Noted." }],
-    [...startsServer, { text: "The page is served." }],
-    [shell()],
-  )
-  await say(run, "go")
-
-  expect(await inTime(turns(run, 2))).toBe(true)
-  expect(notes(run)).toEqual([
-    "Background job 1 (subagent: look into it) has finished.\n\n" +
-      "Its report:\n\nThe page is served.\n\n" +
-      LEFT_RUNNING +
-      `To send this subagent a further message, use subagent_send with the id "${childId(run)}".`,
-  ])
-  expect(jobStatusesOfChild(run).at(-1)).toBe("running")
-})
-
-test("stopping a subagent's round that has ended stops the command the subagent left running", async () => {
+// did, so the report never came. As in OpenCode, what a subagent reports is
+// now told each time it goes idle, and its job goes on while work of its own does.
+test("a subagent that leaves a background command running still reports when its turn ends, says what is running, and stays listed", async () => {
   const { run } = await start([{ calls: [hand("Serve the page.")] }, { text: "Started." }, { text: "Noted." }], [...startsServer, { text: "The page is served." }], [shell()])
   await say(run, "go")
-  expect(await inTime(turns(run, 2))).toBe(true)
-
-  const said = await run.evie.send({ type: "run_command", session: run.session, name: "jobs", args: "stop 1" })
-  const gone = (async () => {
-    while (jobStatusesOfChild(run).at(-1) !== "stopped") await until(run, (event) => event.type === "job")
-  })()
-
-  expect(said.text).toBe("Job 1 had already ended. Any background work its subagent had left running is being stopped.")
-  expect(await inTime(gone)).toBe(true)
-  expect(notesOfChild(run)).toEqual(["Background job 1 (sleep 30) was stopped because you were stopped. Start it again if it is still needed."])
-})
-
-test("a subagent that fails with a background command still running says so too", async () => {
-  const { run } = await start([{ calls: [hand("Serve the page.")] }, { text: "Started." }, { text: "Noted." }], [...startsServer, { error: "The model is not available." }], [shell()])
-  await say(run, "go")
 
   expect(await inTime(turns(run, 2))).toBe(true)
-  expect(notes(run)[0]).toStartWith(`Background job 1 (subagent: look into it) failed.\n\nIt failed: The model is not available.\n\n${LEFT_RUNNING}To send this subagent`)
+  expect(notes(run)).toEqual([`${STILL_RUNNING}Its report:\n\nThe page is served.\n\n${LEFT_RUNNING}To send this subagent a further message, use subagent_send with the id "${childId(run)}".`])
+  expect(jobStatuses(run, "parent").at(-1)).toBe("running")
+  expect(jobStatuses(run, "child").at(-1)).toBe("running")
 })
 
-test("a subagent woken by a background command of its own reports again when that turn ends", async () => {
+test("a subagent woken by a background command of its own reports again when that turn ends, and its job ends then", async () => {
   const { run } = await start(
     [{ calls: [hand("Build it.")] }, { text: "Started." }, { text: "Noted." }, { text: "Good." }],
     [{ calls: [{ name: "shell", input: { command: "sleep 1", background: true } }] }, { text: "The build is running." }, { text: "The build passed." }],
@@ -341,41 +315,77 @@ test("a subagent woken by a background command of its own reports again when tha
 
   expect(await inTime(turns(run, 3))).toBe(true)
   expect(notes(run)).toHaveLength(2)
-  expect(notes(run)[0]).toStartWith("Background job 1 (subagent: look into it) has finished.\n\nIts report:\n\nThe build is running.\n\nIt left background work of its own running: job 1 (sleep 1).")
-  expect(notes(run)[1]).toStartWith("Background job 2 (subagent: look into it) has finished.\n\nIts report:\n\nThe build passed.\n\nTo send this subagent")
+  expect(notes(run)[0]).toStartWith(`${STILL_RUNNING}Its report:\n\nThe build is running.\n\nIt left background work of its own running: sleep 1.`)
+  expect(notes(run)[1]).toStartWith("Background job 1 (subagent: look into it) has finished.\n\nIts report:\n\nThe build passed.\n\nTo send this subagent")
+  expect(jobStatuses(run, "parent")).toEqual(["running", "finished"])
+})
+
+test("a subagent that fails with a background command still running says so, and its job goes on", async () => {
+  const { run } = await start([{ calls: [hand("Serve the page.")] }, { text: "Started." }, { text: "Noted." }], [...startsServer, { error: "The model is not available." }], [shell()])
+  await say(run, "go")
+
+  expect(await inTime(turns(run, 2))).toBe(true)
+  expect(notes(run)[0]).toStartWith(`${STILL_RUNNING}It failed: The model is not available.\n\n${LEFT_RUNNING}To send this subagent`)
+  expect(jobStatuses(run, "parent").at(-1)).toBe("running")
+})
+
+test("a message to a subagent that is waiting on a background command of its own joins the same job", async () => {
+  const { run, parent, call } = await start(
+    [{ calls: [hand("Serve the page.")] }, { text: "Started." }, { text: "Noted." }],
+    [...startsServer, { text: "The page is served." }, { text: "On port 8931." }],
+    [shell()],
+  )
+  await say(run, "go")
+  expect(await inTime(turns(run, 2))).toBe(true)
+
+  const sent = await call("subagent_send", { id: childId(run), message: "Which port?" })
+  parent.push({ text: "Thanks." })
+
+  expect(sent).toBe("The message was sent. The subagent was waiting on background work of its own, and takes it up now. You will be told its report when it has finished.")
+  expect(await inTime(whenIt(run, () => notes(run).length === 2))).toBe(true)
+  expect(notes(run)[1]).toStartWith(`${STILL_RUNNING}Its report:\n\nOn port 8931.\n\n${LEFT_RUNNING}`)
+  expect(jobStatuses(run, "parent")).toEqual(["running"])
 })
 
 // Stopping a subagent did not stop a server it had started, so the stop never finished.
-test("a subagent stopped in the middle of a turn has its background commands stopped too, and is told", async () => {
+test("stopping a subagent that is waiting on a background command of its own stops the command, and the stop finishes", async () => {
+  const { run } = await start([{ calls: [hand("Serve the page.")] }, { text: "Started." }, { text: "Noted." }], [...startsServer, { text: "The page is served." }], [shell()])
+  await say(run, "go")
+  expect(await inTime(turns(run, 2))).toBe(true)
+
+  const said = await run.evie.send({ type: "run_command", session: run.session, name: "jobs", args: "stop 1" })
+
+  expect(said.text).toBe("Stopping job 1 (subagent: look into it).")
+  expect(await inTime(whenIt(run, () => notes(run).length === 2))).toBe(true)
+  expect(notes(run)[1]).toStartWith("Background job 1 (subagent: look into it) was stopped by the owner.")
+  expect(await inTime(whenIt(run, () => jobStatuses(run, "child").at(-1) === "stopped"))).toBe(true)
+  // The subagent is told, in case it is given more work later.
+  expect(notesOfChild(run)).toEqual(["Background job 1 (sleep 30) was stopped because you were stopped. Start it again if it is still needed."])
+})
+
+test("a subagent stopped in the middle of a turn has its background commands stopped too", async () => {
   const { run } = await start([{ calls: [hand("Serve the page.")] }, { text: "Started." }], [...startsServer, { hang: true }], [shell()])
   await say(run, "go")
-  while (jobStatusesOfChild(run).length < 1) await until(run, (event) => event.type === "job")
+  await whenIt(run, () => jobStatuses(run, "child").length > 0)
 
   await run.evie.send({ type: "run_command", session: run.session, name: "jobs", args: "stop 1" })
-  const stopped = (async () => {
-    while (notes(run).length < 1) await until(run, (event) => event.type === "note")
-  })()
 
-  expect(await inTime(stopped)).toBe(true)
+  expect(await inTime(whenIt(run, () => notes(run).length === 1))).toBe(true)
   expect(notes(run)[0]).toStartWith("Background job 1 (subagent: look into it) was stopped by the owner.")
   // The command takes a moment to go.
-  const gone = (async () => {
-    while (jobStatusesOfChild(run).at(-1) !== "stopped") await until(run, (event) => event.type === "job")
-  })()
-  expect(await inTime(gone)).toBe(true)
-  // The subagent is told, in case it is given more work later.
+  expect(await inTime(whenIt(run, () => jobStatuses(run, "child").at(-1) === "stopped"))).toBe(true)
   expect(notesOfChild(run)).toEqual(["Background job 1 (sleep 30) was stopped because you were stopped. Start it again if it is still needed."])
 })
 
 test("a subagent stopped twice is told once of each background command that was stopped", async () => {
   const { run } = await start([{ calls: [hand("Serve the page.")] }, { text: "Started." }], [...startsServer, { hang: true }], [shell()])
   await say(run, "go")
-  while (jobStatusesOfChild(run).length < 1) await until(run, (event) => event.type === "job")
+  await whenIt(run, () => jobStatuses(run, "child").length > 0)
 
   // The second stop comes while the command is still on its way down.
   await run.evie.send({ type: "run_command", session: run.session, name: "jobs", args: "stop 1" })
   await run.evie.send({ type: "run_command", session: run.session, name: "jobs", args: "stop 1" })
-  while (notes(run).length < 1) await until(run, (event) => event.type === "note")
+  await whenIt(run, () => notes(run).length === 1)
 
   expect(notesOfChild(run)).toEqual(["Background job 1 (sleep 30) was stopped because you were stopped. Start it again if it is still needed."])
 })

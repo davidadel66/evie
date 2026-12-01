@@ -275,25 +275,8 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
   const jobs = createJobs({
     outputFolder: join(home, "tool-output"),
     emit,
-    tell: (session, text, wake, kept) => {
-      sessions.get(session)?.loop.tell(text, wake, kept)
-      if (wake) followOwnTurn(session)
-    },
+    tell: (session, text, wake, kept) => sessions.get(session)?.loop.tell(text, wake, kept),
   })
-  // A job of a subagent's own that ends wakes it for a turn no one asked
-  // for. The session that started it follows that turn as a job, as it does
-  // the others, and so is told what the subagent reports. Such a turn is not
-  // held to the limit on subagents working at once, which is for starting
-  // them, though it counts towards it while it runs.
-  function followOwnTurn(session: string) {
-    const woken = sessions.get(session)
-    // Nothing is followed when the note started no turn, as when Evie is closing.
-    if (woken?.parent === undefined || !woken.loop.busy()) return
-    const starter = sessions.get(woken.parent)
-    if (!starter) return
-    const work = starter.host.jobKinds.list().find((kind) => kind.follow)?.follow?.(session, { children: starter.children })
-    if (work) jobs.start(woken.parent, work)
-  }
   const dashboardApps = createDashboardRunner({ logFolder: join(home, "dashboard-logs"), ...options.liveDashboards })
 
   // Each session open in this process: its turn loop, its project and that
@@ -408,9 +391,9 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
       async whenIdle(id) {
         const { loop } = child(id)
         // A subagent is idle when its turn has ended, whether or not
-        // background jobs of its own are still running, as in OpenCode.
-        // Waiting for those too kept a subagent that had left a server
-        // running from ever reporting.
+        // background jobs of its own are still running, so that what it
+        // reports can be passed on then, as in OpenCode. Waiting for its
+        // jobs too kept one that had left a server running from ever reporting.
         do await loop.idle()
         while (loop.busy())
         // Its report is what it said in full in its last turn, not something from an earlier round.
@@ -425,12 +408,21 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
           running: jobs.list(id).flatMap((job) => (job.status === "running" ? [{ id: job.id, title: job.title }] : [])),
         }
       },
+      async whenWoken(id) {
+        const { loop } = child(id)
+        if (loop.busy()) return true
+        // Whichever comes first. A job that ends by itself wakes the
+        // subagent as it ends, so when its jobs are seen to have ended and
+        // it is not in a turn, they were stopped and nothing woke it.
+        await Promise.race([loop.woken(), jobs.whenEnded(id)])
+        return loop.busy()
+      },
       busy: (id) => sessions.get(id)?.loop.busy() ?? false,
       // Stopping is stopping: messages it had not yet read are dropped, so
       // that it does not carry on with them by itself, and the background
       // jobs it started are stopped with it. Left running, one would wake
       // it for another turn when it ended, and one that never ends, such
-      // as a server, would have nothing left to stop it.
+      // as a server, would keep its work from ever being over.
       stop: (id) => {
         const { loop } = child(id)
         inbox.take(id)

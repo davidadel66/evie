@@ -17,8 +17,7 @@ export function jobs(): Plugin {
             if (!id) return "Say which job to stop: /jobs stop and its id."
             const job = context.jobs.stop(id)
             if (!job) return `There is no job ${id}. /jobs lists them.`
-            if (job.status === "running") return `Stopping job ${id} (${job.title}).`
-            return `Job ${id} had already ended.${leftBy(job)}`
+            return job.status === "running" ? `Stopping job ${id} (${job.title}).` : `Job ${id} had already ended.`
           }
           const all = context.jobs.list()
           if (all.length === 0) return "Nothing has been run in the background in this session."
@@ -51,7 +50,7 @@ export function jobs(): Plugin {
             const running = context.jobs.list().filter((other) => other.status === "running")
             return `There is no job "${id}". ${running.length > 0 ? `The running jobs are: ${running.map((other) => `${other.id} (${other.title})`).join(", ")}.` : "No job is running."}`
           }
-          if (job.status !== "running") return job.subagent === undefined ? `Job ${id} had already ended, so there was nothing to stop.` : `Job ${id} had already ended.${leftBy(job)}`
+          if (job.status !== "running") return `Job ${id} had already ended, so there was nothing to stop.`
           return `Job ${id} (${job.title}) is being stopped. Its output so far is in ${job.outputFile}.`
         },
       })
@@ -59,7 +58,5 @@ export function jobs(): Plugin {
   }
 }
 
-// What is said of a subagent's round that had ended when it was asked to stop.
-const leftBy = (job: Job) => (job.subagent === undefined ? "" : " Any background work its subagent had left running is being stopped.")
 const seconds = (job: Job) => Math.max(0, Math.round(((job.ended ?? Date.now()) - job.started) / 1000))
 const line = (job: Job) => `${job.id}  ${job.status === "running" ? `running for ${seconds(job)}s` : `${job.status === "unknown" ? "ended (how is not known)" : job.status} after ${seconds(job)}s`}  ${job.title}`

@@ -35,8 +35,6 @@ export type Jobs = {
   // The session's jobs, oldest first, the ended ones included.
   list(session: string): Job[]
   // Stops a running job. `by` says who asked, which decides who is told.
-  // Asked of a subagent's round that has ended, it stops the subagent and
-  // the jobs of its own it left running.
   stop(session: string, id: string, by: "owner" | "model"): Job | undefined
   // Stops every running job of a session, each with a note in the session
   // that says why and starts no turn. Used when a subagent is stopped: what
@@ -180,6 +178,14 @@ export function createJobs(options: {
       // leaves it to be told by the next start.
       safely(() => options.tell(session, `Background job ${id} (${job.title}) ${how}.\n\n${result}`, running.stoppedBy === undefined && !running.quiet, () => told(record)))
     }
+    // Work that goes on can have something for the model before it ends.
+    // It is told as an ending is, and wakes the session, unless the job
+    // has ended since or has been asked to stop.
+    const report = (text: string) => {
+      if (gone || job.status !== "running" || running.stoppedBy !== undefined) return
+      safely(() => options.tell(session, `Background job ${id} (${job.title}) has reported, and is still running.\n\n${text}`, !running.quiet, () => {}))
+    }
+    safely(() => work.reports?.(report, { ...job }))
     work.done.then(
       (result) => settle("finished", result),
       (cause) => settle(cause instanceof EndNotKnown ? "unknown" : "failed", cause instanceof Error ? cause.message : String(cause)),
@@ -285,14 +291,7 @@ export function createJobs(options: {
 
     stop(session, id, by) {
       const running = (all.get(session) ?? []).find(({ job }) => job.id === id)
-      if (!running) return undefined
-      if (running.job.status !== "running") {
-        // A subagent's round that has ended can still be asked to stop: the
-        // subagent may have left jobs of its own running, and this is how
-        // the session that started it stops them.
-        if (running.job.subagent !== undefined) safely(() => running.work.stop())
-        return { ...running.job }
-      }
+      if (!running || running.job.status !== "running") return running && { ...running.job }
       running.stoppedBy = by
       safely(() => running.work.stop())
       return { ...running.job }
