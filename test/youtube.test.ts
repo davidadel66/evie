@@ -377,6 +377,18 @@ test("a channel's newest videos are fetched one after another in a background jo
   expect(calls[0]!.join(" ")).toContain("--flat-playlist --playlist-end 3")
 })
 
+test("yt-dlp is given each link after --, so that one a list names is never read as one of its options", async () => {
+  // A list's videos are named by yt-dlp's answer, which is made from what YouTube sent.
+  const ODD = "--exec=anything"
+  const list = { ...channel, entries: [{ _type: "url", ie_key: "Youtube", id: "odd00000000", url: ODD, title: "Odd" }, channel.entries[0]] }
+  const { run, script, ytDlp } = await start({ [VIDEOS]: { info: list }, [ZOO]: { info: zoo() } }, { [ZOO_TRACK]: { body: ZOO_CAPTIONS } })
+  script.push({ text: [], calls: [{ name: "youtube", input: { url: CHANNEL } }] }, { text: ["Fetching them."] }, { text: ["They are saved."] })
+  await say(run, "get the channel's transcripts")
+  await jobNote(run)
+
+  expect((await ytDlp.calls()).map((args) => args.slice(-2))).toEqual([["--", VIDEOS], ["--", ODD], ["--", ZOO]])
+})
+
 test("a playlist is capped at 50 videos, and a link that lists no videos says what to give instead", async () => {
   const PLAYLIST = "https://www.youtube.com/playlist?list=PLlong"
   const TABS = "https://www.youtube.com/@jawed/playlists"

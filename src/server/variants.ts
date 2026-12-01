@@ -54,13 +54,17 @@ export async function variantsOf(bytes: Uint8Array, type: string): Promise<Varia
 // Each variant has an ETag of its own. A browser that has a variant already
 // sends its ETag back in If-None-Match with a GET (or a HEAD), and is
 // answered 304, with no body: Bun's static routes do this by themselves,
-// but cannot choose a variant. `cache` is the file's Cache-Control.
-export function fileRoute(file: Variants, cache: string): (request: Request) => Response {
+// but cannot choose a variant. `cache` is the file's Cache-Control. `more`
+// is headers of the file's own, such as the page's policy, sent with every
+// answer, a 304 among them. The ETag is of the contents alone, so a browser
+// that kept the file from before it had these headers is answered 304, and
+// takes them from that answer over those it kept.
+export function fileRoute(file: Variants, cache: string, more: Record<string, string> = {}): (request: Request) => Response {
   const varies = COMPRESSED.some((encoding) => file[encoding] !== undefined)
   return (request) => {
     const encoding = chosen(file, request.headers.get("accept-encoding"))
     const etag = `"${file.tag}${encoding === "identity" ? "" : `-${encoding}`}"`
-    const headers: Record<string, string> = { "Cache-Control": cache, ETag: etag, ...(varies && { Vary: "Accept-Encoding" }) }
+    const headers: Record<string, string> = { ...more, "Cache-Control": cache, ETag: etag, ...(varies && { Vary: "Accept-Encoding" }) }
     const reading = request.method === "GET" || request.method === "HEAD"
     if (reading && has(request.headers.get("if-none-match"), etag)) return new Response(null, { status: 304, headers })
     return new Response(file[encoding], { headers: { ...headers, "Content-Type": file.type, ...(encoding !== "identity" && { "Content-Encoding": encoding }) } })

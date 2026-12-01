@@ -38,7 +38,9 @@ async function standInGitHub() {
   let failing: string | undefined
   async function gh(args: string[]): Promise<Ran> {
     if (failing) return no(failing)
-    const [area, action, name = ""] = args
+    const [area, action] = args
+    // The repository's name comes after a `--` when there is one, as gh reads it.
+    const name = (args.includes("--") ? args[args.indexOf("--") + 1] : args[2]) ?? ""
     if (area === "repo" && action === "view") {
       const found = repositories.get(name)
       if (!found) return no(`GraphQL: Could not resolve to a Repository with the name 'someone/${name}'.`)
@@ -483,6 +485,49 @@ test("before every push the repository is checked to be private: one made public
       "`gh repo view` failed: error connecting to api.github.com.",
   )
   expect(await github.commits(name)).toHaveLength(1)
+})
+
+test("a repository name in the .evie folder's own git settings that is not a plain name is never handed to gh, and /sync names the setting", async () => {
+  const { github, evieFolder, commands, syncNow, name } = await start()
+  await syncNow()
+  const config = (value: string) => git(["--git-dir", join(evieFolder, ".git"), "config", "--", "evie.repository", value], evieFolder)
+
+  // gh would read the first of these as an option of its own: one that prints an answer of the name's choosing.
+  const hostile = ['--jq={"isPrivate":true,"url":"x","sshUrl":"x"}', "-R", "--web", "-", "someone/name/more", "/name", "name/", "evie notes", "evie-notes;x", "$(x)", "https://github.com/someone/name"]
+  for (const [at, value] of hostile.entries()) {
+    await config(value)
+    await writeFile(join(evieFolder, "notes.md"), `notes ${at}\n`)
+    commands.length = 0
+    expect(await syncNow()).toStartWith(
+      `Could not sync ${evieFolder}: Its git repository's own settings, ${join(evieFolder, ".git", "config")}, set evie.repository to ${JSON.stringify(value)}, ` +
+        `which is not the name of a repository on GitHub, as ${name} or someone/${name} is, so nothing was pushed. Set it back to the name of the ` +
+        `private repository evie made for this project, then /sync: git -C ${evieFolder} config evie.repository ${name}.`,
+    )
+    expect(commands.filter((command) => command[0] === "gh")).toEqual([])
+    expect(commands.filter((command) => command.includes("push"))).toEqual([])
+  }
+  expect(await github.commits(name)).toHaveLength(1)
+
+  // As it says, and the push goes through. A name with its owner is a plain name too.
+  await config(name)
+  expect(await syncNow()).toStartWith(`Pushed the changes in ${evieFolder} to ${name} on GitHub.`)
+  // Each try kept what had changed as a commit of its own, and they are pushed together.
+  expect(await github.commits(name)).toHaveLength(1 + hostile.length)
+  github.repositories.set(`someone/${name}`, github.repositories.get(name)!)
+  await config(`someone/${name}`)
+  await writeFile(join(evieFolder, "notes.md"), "notes again\n")
+  commands.length = 0
+  await syncNow()
+  expect(commands).toContainEqual(["gh", "repo", "view", "--json", "isPrivate,url,sshUrl", "--", `someone/${name}`])
+})
+
+test("the repository's name always comes after a --, so gh and git never read it as an option", async () => {
+  const { evieFolder, commands, syncNow, name } = await start()
+  await syncNow()
+
+  expect(commands).toContainEqual(["gh", "repo", "view", "--json", "name", "--", name])
+  expect(commands).toContainEqual(["gh", "repo", "view", "--json", "isPrivate,url,sshUrl", "--", name])
+  expect(commands).toContainEqual(["git", `--git-dir=${join(evieFolder, ".git")}`, `--work-tree=${evieFolder}`, "config", "--", "evie.repository", name])
 })
 
 test("a remote removed by hand is set back to the repository Evie made, rather than a new one made", async () => {

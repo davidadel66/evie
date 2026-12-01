@@ -1,5 +1,6 @@
-import { readFile, readdir, realpath } from "node:fs/promises"
-import { isAbsolute, join, relative } from "node:path"
+import { readdir } from "node:fs/promises"
+import { join } from "node:path"
+import { startOfFile } from "../core/instructions.ts"
 
 // Agents and skills are files the owner writes: a few lines of header and a
 // body of instructions. This reads them. There are two places they live:
@@ -42,16 +43,14 @@ const MOST_BYTES = 32 * 1024
 // The text of a definition's file, or undefined when it is not to be used.
 // The file must really be inside `root`, the folder definitions are read
 // from: a link that leads anywhere else is not followed, or a "skill" could
-// be a link to the owner's keys and hand them to the model.
+// be a link to the owner's keys and hand them to the model. It is read as a
+// project's instruction files are, and no further than the most that is used.
 export async function textOf(file: string, root: string): Promise<string | undefined> {
-  try {
-    const inside = relative(await realpath(root), await realpath(file))
-    if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) return undefined
-    const text = await readFile(file, "utf8")
-    return text.length > MOST_BYTES ? `${text.slice(0, MOST_BYTES)}\n\n[The rest of this file was left out: it is longer than 32 KiB.]` : text
-  } catch {
-    return undefined
-  }
+  const start = await startOfFile(file, MOST_BYTES, root)
+  if (!start) return undefined
+  const text = start.bytes.toString("utf8")
+  // A cut can fall inside a character, which is then dropped.
+  return start.more ? `${text.replace(/\uFFFD+$/, "")}\n\n[The rest of this file was left out: it is longer than 32 KiB.]` : text
 }
 
 // Whether a definition's `mode` holds it to reading only. Only "auto", or

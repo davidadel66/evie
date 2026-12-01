@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { chmod, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { git } from "./support/git.ts"
@@ -164,15 +164,102 @@ test("in a repository with no commits yet, the work is counted against nothing, 
   expect(await objects()).toEqual([])
 })
 
-test("every changed file is counted, however many there are", async () => {
+test("every change to a file git tracks is counted, however many there are", async () => {
   const { read, projectFolder } = await start()
-  await writeFile(join(projectFolder, "a.md"), "one\n2\n")
   await mkdir(join(projectFolder, "many"))
   for (let at = 0; at < 320; at++) await writeFile(join(projectFolder, "many", `${at}.md`), "a line\n")
+  await git(["add", "-A"], projectFolder)
+  await git(["commit", "-q", "-m", "Many"], projectFolder)
+  await writeFile(join(projectFolder, "a.md"), "one\n2\n")
+  for (let at = 0; at < 320; at++) await writeFile(join(projectFolder, "many", `${at}.md`), "a line\nand another\n")
   // A file with no line break at its end counts its last line, and one that is not text counts none.
   await writeFile(join(projectFolder, "last.md"), "a\nb")
   await writeFile(join(projectFolder, "image.png"), new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 10, 10]))
   expect((await read())!.changes).toEqual({ against: null, added: 1 + 320 + 2, removed: 1 })
+})
+
+// The files git does not track are read here, not by git, so how much is
+// read is held to what the diff reads of them: its first three hundred
+// files, and of each no more than a megabyte.
+test("of the files git does not track, the first three hundred are read for their lines, and the rest only make the folder's work not committed", async () => {
+  const { read, projectFolder } = await start()
+  await mkdir(join(projectFolder, "many"))
+  for (let at = 0; at < 320; at++) await writeFile(join(projectFolder, "many", `${String(at).padStart(3, "0")}.md`), at < 300 ? "a line\n" : "three\nlines\nhere\n")
+  expect(await read()).toMatchObject({ uncommitted: true, changes: { against: null, added: 300, removed: 0 } })
+})
+
+test("a file git does not track that is too large for the diff to show counts no lines, as the diff counts it, and one within the limit counts all of its", async () => {
+  const { run, read, projectFolder } = await start()
+  // A megabyte is the most the diff reads of one file.
+  const most = 1024 * 1024
+  await writeFile(join(projectFolder, "within.log"), "a line\n".repeat(most / 8))
+  await writeFile(join(projectFolder, "dump.log"), "a line\n".repeat(most / 8) + "one line more than fits\n".repeat(22_000))
+  expect((await read())!.changes).toEqual({ against: null, added: most / 8, removed: 0 })
+  const diff = await run.evie.send({ type: "read_changes", session: run.session, of: "uncommitted" })
+  expect(diff.files.map(({ path, added, tooLarge }) => ({ path, added, tooLarge }))).toEqual([
+    { path: "dump.log", added: 0, tooLarge: true },
+    { path: "within.log", added: most / 8, tooLarge: undefined },
+  ])
+})
+
+test("a link git does not track counts as the one line git would keep for it, and what it leads to is not read", async () => {
+  const { run, read, projectFolder } = await start()
+  const outside = await folder("evie-outside-")
+  await writeFile(join(outside, "long.md"), "a line\n".repeat(500))
+  await symlink(join(outside, "long.md"), join(projectFolder, "link.md"))
+  await symlink(outside, join(projectFolder, "folder-link"))
+  expect((await read())!.changes).toEqual({ against: null, added: 2, removed: 0 })
+  const diff = await run.evie.send({ type: "read_changes", session: run.session, of: "uncommitted" })
+  expect(diff.files.map(({ path, added }) => ({ path, added }))).toEqual([{ path: "folder-link", added: 1 }, { path: "link.md", added: 1 }])
+})
+
+// Git is started through a stand-in that notes each command and then runs
+// the real one, for as long as `counted` runs.
+async function gitCommands(counted: () => Promise<unknown>): Promise<string[]> {
+  const real = Bun.which("git")!
+  const shim = await folder("evie-git-")
+  await writeFile(join(shim, "git"), `#!/bin/sh\necho "$*" >> "${shim}/commands"\nexec "${real}" "$@"\n`)
+  await chmod(join(shim, "git"), 0o755)
+  const path = process.env.PATH
+  process.env.PATH = `${shim}:${path}`
+  try {
+    await counted()
+  } finally {
+    process.env.PATH = path
+  }
+  return (await readFile(join(shim, "commands"), "utf8")).split("\n").filter((command) => command !== "")
+}
+
+test("one read of the git status reads git's settings once, and starts no more git than it needs", async () => {
+  const { read, projectFolder } = await start()
+  await writeFile(join(projectFolder, "a.md"), "one\n2\n")
+  await writeFile(join(projectFolder, "new.md"), "new\n")
+  let status: Awaited<ReturnType<typeof read>>
+  const commands = await gitCommands(async () => {
+    status = await read()
+  })
+  expect(status!).toMatchObject({ branch: "main", uncommitted: true, changes: { against: null, added: 2, removed: 1 } })
+  // Three of its commands read the folder's files, and each has the filters the settings name turned off.
+  expect(commands.filter((command) => command.includes("config"))).toHaveLength(1)
+  expect(commands.length).toBeLessThanOrEqual(10)
+})
+
+test("reading the git status runs no filter the repository's settings name", async () => {
+  const { read, projectFolder } = await start()
+  const noted = await folder("evie-ran-")
+  const command = join(noted, "noted")
+  await writeFile(command, `#!/bin/sh\ntouch "${noted}/$1"\ncat\n`)
+  await chmod(command, 0o755)
+  await writeFile(join(projectFolder, ".gitattributes"), "* filter=evil\n")
+  await git(["add", "-A"], projectFolder)
+  await git(["commit", "-q", "-m", "Attributes"], projectFolder)
+  await git(["config", "filter.evil.clean", `${command} clean`], projectFolder)
+  await git(["config", "filter.evil.process", `${command} process`], projectFolder)
+  // A changed file and a new one, which git would clean with the filter to compare them.
+  await writeFile(join(projectFolder, "a.md"), "one\n2\n")
+  await writeFile(join(projectFolder, "new.md"), "new\n")
+  for (let time = 0; time < 2; time++) expect(await read()).toMatchObject({ uncommitted: true, changes: { added: 2, removed: 1 } })
+  expect((await readdir(noted)).filter((name) => name !== "noted")).toEqual([])
 })
 
 test("a project in a folder below the top of a repository reads only its own folder's work", async () => {

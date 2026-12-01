@@ -93,15 +93,15 @@ export type Loop = {
 
 // The model a session is using: the last one it was switched to, or the one
 // Evie was started with.
-export function currentModel(events: readonly StoredEvent[], startedWith: string): string {
+function currentModel(events: readonly StoredEvent[], startedWith: string): string {
   const switched = events.findLast((event) => event.type === "model_changed")
   return switched?.type === "model_changed" ? switched.body.model : startedWith
 }
 
 // The branch a session last recorded as a turn started, since it was last
 // moved, if it was, or nothing: the branch a list of sessions shows it on.
-function recordedBranch(events: readonly StoredEvent[]): string | undefined {
-  const last = events.findLast((event) => event.type === "branch" || event.type === "moved")
+// `last` is the latest of its events that record its branch or a move.
+function recordedBranch(last: StoredEvent | undefined): string | undefined {
   return last?.type === "branch" ? (last.body.branch ?? undefined) : undefined
 }
 
@@ -149,7 +149,9 @@ const said = (message: InboxMessage): EventBodies["user_message"] => ({
 // The turn loop. A turn is everything from a message arriving to the model's
 // final answer. A step is one model request plus the tool calls it asks for;
 // a turn takes as many steps as the model needs. The loop keeps no
-// conversation in memory: each request is rebuilt from the event log.
+// conversation of its own: each request is rebuilt from the event log's
+// events, which are read once as its turns start and read on from as they
+// go (see `eventsNow`), and let go when they are done.
 export function createLoop(options: LoopOptions): Loop {
   const { session, project, outputFolder, model, maxTokens, log, inbox, host, hooks, provider, atomically, emit } = options
   const folder = project?.folder ?? null
@@ -174,6 +176,20 @@ export function createLoop(options: LoopOptions): Loop {
   // Set when the event log could not be written. Nothing can be recorded
   // after that, so the loop takes no more turns.
   let broken: Error | undefined
+
+  // The session's events, as its log holds them now. While a turn runs, or
+  // a compaction, they are read once: asked for again, at each step and for
+  // each hook, those already read are kept and only the ones stored since
+  // are read, by their numbers. A log is only ever added to, so the two
+  // together are the whole of it, whoever stored the new ones. They are let
+  // go once the loop has nothing left to do, so that an idle session holds
+  // none of its conversation: the next turn reads the log afresh.
+  let known: StoredEvent[] = []
+  const eventsNow = (): readonly StoredEvent[] => {
+    const more = log.events(session, known.at(-1)?.seq)
+    if (more.length > 0) known = known.length === 0 ? more : known.concat(more)
+    return known
+  }
 
   // Notes for the model that have not been written yet. One that arrives
   // during a turn is written at the next step, where it cannot come between
@@ -265,7 +281,7 @@ export function createLoop(options: LoopOptions): Loop {
   // cache covers almost all of it. A summary that is empty, cut short, or
   // that tries to carry on working is thrown away, and nothing changes.
   async function compact(signal: AbortSignal): Promise<"done" | "nothing" | "failed"> {
-    const events = log.events(session)
+    const events = eventsNow()
     const modelName = currentModel(events, model)
     const { compaction: earlier, kept } = conversationOf(events)
     const keepFrom = chooseCut(kept, tailBudget(await triggerFor(modelName, signal)))
@@ -336,14 +352,15 @@ export function createLoop(options: LoopOptions): Loop {
   function readBranch() {
     if (folder === null) return
     const read = ++reads
-    const from = log.events(session).at(-1)?.seq ?? 0
+    const from = log.latest(session).seq
     const reading: Promise<void> = branchOf(folder)
       .then((branch) => {
         if (read < lastRecorded) return
-        const events = log.events(session)
-        if (events.length === 0 || events.some((event) => event.type === "moved" && event.seq > from)) return
+        // Deleted since, with no events left, or moved: the log tells both,
+        // from its last event and its latest move, without being read whole.
+        if (log.latest(session).seq === 0 || (log.last(session, ["moved"])?.seq ?? 0) > from) return
         lastRecorded = read
-        if (branch !== recordedBranch(events)) emit(log.append(session, "branch", branch === undefined ? {} : { branch }))
+        if (branch !== recordedBranch(log.last(session, ["branch", "moved"]))) emit(log.append(session, "branch", branch === undefined ? {} : { branch }))
       })
       // The log cannot be written now: the next turn reads the branch again.
       .catch(() => {})
@@ -362,6 +379,7 @@ export function createLoop(options: LoopOptions): Loop {
       // Cleared in the same tick as the last inbox check, so a message that
       // arrives next always finds the loop idle and starts a new turn.
       active = false
+      known = []
       // A note that arrived between the last turn ending and this moment
       // found the loop busy and was held. It is written now, or it would
       // wait for a turn that may never come.
@@ -423,7 +441,7 @@ export function createLoop(options: LoopOptions): Loop {
         const context = (): HookContext => ({
           session,
           project,
-          events: log.events(session),
+          events: eventsNow(),
           signal,
           ask,
           name: options.name,
@@ -432,7 +450,7 @@ export function createLoop(options: LoopOptions): Loop {
 
         // A conversation that has grown too big is compacted before the
         // next request: its older part is replaced by a summary.
-        const grown = log.events(session)
+        const grown = eventsNow()
         if (!compactionFailed && sizeOf(grown) >= (await triggerFor(currentModel(grown, model), signal))) {
           compactionFailed = (await compact(signal)) === "failed"
         }
@@ -441,7 +459,7 @@ export function createLoop(options: LoopOptions): Loop {
           break
         }
 
-        const events = log.events(session)
+        const events = eventsNow()
         const modelNow = currentModel(events, model)
         const shown = withoutImages ? { images: new Map<string, string>() } : await imagesIn(events, modelNow, signal)
         const request = await hooks.beforeRequest(buildRequest(modelNow, events, host.tools.list(), maxTokens, shown), context())
@@ -672,12 +690,15 @@ export function createLoop(options: LoopOptions): Loop {
       } finally {
         cancel = undefined
         active = false
+        known = []
         writeNotes("quiet")
         if (!stopped && turnWanted()) this.wake()
       }
     },
     async measure(signal) {
-      const events = log.events(session)
+      // While a turn runs, the events it has read are read on from; idle,
+      // the log is read, and nothing of it kept.
+      const events = active ? eventsNow() : log.events(session)
       // The model's limit is looked up as a request would look it up, and
       // kept for the next; a lookup that fails leaves the ceiling to decide.
       const compactsAt = await triggerFor(currentModel(events, model), signal)

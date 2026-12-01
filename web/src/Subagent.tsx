@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import type { Job } from "../../src/core/types.ts"
 import { addressOf } from "./address.ts"
 import { followSubagents, type Lineage } from "./card.ts"
@@ -17,8 +17,9 @@ import { openSubagent, type Subagent } from "./subagent.ts"
 // header that names it, with a line below that leads back to the session
 // that started it. Its name and how it stands come from that session's
 // subagents and jobs, which the session details follow too; its
-// conversation is read as it works.
-export function SubagentView({ connection, parent, parentTitle, subagent }: { connection: Connection; parent: string; parentTitle: string; subagent: string }) {
+// conversation is read as it works. Like the session's own conversation,
+// it is drawn again only when what it is given changes.
+export const SubagentView = memo(function SubagentView({ connection, parent, parentTitle, subagent }: { connection: Connection; parent: string; parentTitle: string; subagent: string }) {
   const [followed, setFollowed] = useState<{ conversation: Conversation; lineage: Lineage }>()
   useEffect(() => {
     const held = holdConversation(connection, parent)
@@ -31,7 +32,7 @@ export function SubagentView({ connection, parent, parentTitle, subagent }: { co
   }, [connection, parent])
   if (followed === undefined) return null
   return <Opened key={subagent} connection={connection} {...followed} parentId={parent} parentTitle={parentTitle} subagent={subagent} />
-}
+})
 
 function Opened({
   connection,

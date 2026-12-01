@@ -76,6 +76,26 @@ test("grep says when nothing matches, and when the pattern is not a valid regula
   expect(await call("grep", { pattern: "start(" })).toStartWith('The pattern "start(" is not a valid regular expression:')
 })
 
+test("grep searches a file whose name starts with a dash as a file, and does not hand the name to ripgrep as an option", async () => {
+  // Taken as an option, `--pre=echo` has ripgrep run `echo` on every file in
+  // the folder and search what that prints, which is each file's name.
+  const { call } = await project({ "tools/--pre=echo": "needle here\n", "tools/other.txt": "nothing\n" })
+
+  expect(await call("grep", { pattern: "other", path: "tools/--pre=echo" })).toBe('No matches for "other".')
+  expect(await call("grep", { pattern: "needle", path: "tools/--pre=echo" })).toBe(
+    "Found 1 match in 1 file.\n\ntools/--pre=echo:\n  1: needle here",
+  )
+})
+
+test("grep and glob take a pattern that starts with a dash as a pattern", async () => {
+  const { call } = await project({ "tools/--files": "--pre=echo is an option\n", "tools/other.txt": "nothing\n" })
+
+  expect(await call("grep", { pattern: "--pre=echo", include: "--files" })).toBe(
+    "Found 1 match in 1 file.\n\ntools/--files:\n  1: --pre=echo is an option",
+  )
+  expect(await call("glob", { pattern: "--files" })).toBe("Found 1 file.\n\ntools/--files")
+})
+
 test("grep says how to fix a missing ripgrep", async () => {
   const { call } = await project(code, { ripgrep: "/no/such/ripgrep" })
 

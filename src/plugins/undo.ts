@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { dataFolder } from "../core/evie.ts"
 import { contentsAt, LARGEST, TOO_LARGE } from "../core/diff.ts"
 import type { CheckedToolCall, Contents, HookContext, KeptFile, Plugin } from "../core/types.ts"
-import { patchFiles } from "./files/paths.ts"
+import { patchFiles } from "./files/patch.ts"
 
 // The built-in undo plugin. `/undo` puts files back as they were before
 // Evie's last turn that changed any, and can be run again to go back a turn

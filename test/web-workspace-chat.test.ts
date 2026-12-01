@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import type { SessionSummary } from "../src/core/types.ts"
 import { ask, files } from "../src/index.ts"
 import { openConnection } from "../web/src/connection.ts"
-import { openConversation, type Conversation, type ConversationState } from "../web/src/conversation.ts"
+import { apartFromReply, BEING_WRITTEN, openConversation, type Conversation, type ConversationState } from "../web/src/conversation.ts"
 import { NO_QUEUE } from "../web/src/queue.ts"
 import type { Item } from "../web/src/transcript.ts"
 import { stepKind, stepWords } from "../web/src/step-words.ts"
@@ -111,6 +111,30 @@ test("each command running from the side chat shows as a quiet line at its end, 
     { key: "running-1", kind: "step", text: "Running /sync" },
   ])
   expect(sideChatOf(opened)).toEqual([])
+})
+
+test("the reply being written is marked among the side chat's lines, which are the same whatever its words, so the chat works them out once and draws only the reply as it comes", () => {
+  const written = (replySoFar: string): ConversationState => ({
+    ...opened,
+    turnRunning: true,
+    replySoFar,
+    events: [
+      { type: "turn_start", session: "s1", seq: 1, time: 1_000, body: {} },
+      { type: "user_message", session: "s1", seq: 2, time: 1_000, body: { text: "Read the notes" } },
+    ],
+  })
+  expect(sideChatOf(written("The notes are"))).toEqual([
+    { key: "e2", kind: "owner", text: "Read the notes", files: [] },
+    { key: "streaming", kind: "text", text: "The notes are", writing: true },
+  ])
+  // Read apart from the reply's words, as the chat reads it, the lines do not change as the words come.
+  let state = written("The notes are")
+  const apart = apartFromReply({ state: () => state })
+  const lines = sideChatOf(apart())
+  expect(lines.at(-1)).toEqual({ key: "streaming", kind: "text", text: BEING_WRITTEN, writing: true })
+  state = written("The notes are short.")
+  expect(apart()).toBe(apart())
+  expect(sideChatOf(apart())).toEqual(lines)
 })
 
 test("a message given back to the small box says why, and that its files, which the box cannot hold, were not kept", () => {

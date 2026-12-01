@@ -96,6 +96,23 @@ test("a summary the server sends keeps the list current, newest first: a session
   ])
 })
 
+test("a summary changes its own session's line and leaves every other session's line the object it was, so that the page draws only that row again", async () => {
+  const { served, connection } = await start([{ text: ["Noted."] }, { text: ["Sunny."] }, { text: ["Rain."] }])
+  await say(served.run, "Plan the beds for spring")
+  const other = await served.run.evie.send({ type: "open_session" })
+  await say(served.run, "What is the weather tomorrow?", other.session)
+  const sessions = list(connection)
+  const before = await until(sessions, (state) => state.listed && state.sessions.length === 2)
+  const line = (state: SessionList, session: string) => state.sessions.find((each) => each.session === session)
+
+  // A turn in one session, which sends a summary of it after each of its events.
+  await say(served.run, "And the day after?", other.session)
+  const after = await until(sessions, (state) => line(state, other.session)!.lastActive > line(before, other.session)!.lastActive)
+
+  expect(line(after, other.session)).not.toBe(line(before, other.session))
+  expect(line(after, served.run.session)).toBe(line(before, served.run.session))
+})
+
 test("when the line comes back after a drop, the list is listed again, since the summaries sent meanwhile were not caught up on", async () => {
   const { served, connection } = await start([{ text: ["Noted."] }])
   await say(served.run, "Plan the beds for spring")

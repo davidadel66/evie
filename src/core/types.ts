@@ -703,6 +703,11 @@ export type Host = {
   // What reads the pull request of a project's branch: the github plugin,
   // with the GitHub CLI. The first one added is used.
   pullRequests: Registry<PullRequestReader>
+  // The names in Evie's own environment that hold a secret of Evie's, which
+  // a command Evie starts is not given: each key a plugin here says it
+  // reads (`keys`), and any the program that started Evie names, such as
+  // the token a client connects with.
+  withheld: readonly string[]
   // Attaches a function to a hook.
   on<Name extends keyof Hooks>(name: Name, handler: Hooks[Name]): void
 }

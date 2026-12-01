@@ -1,6 +1,7 @@
-import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises"
-import { join } from "node:path"
-import { storageFolder } from "./storage.ts"
+import { constants } from "node:fs"
+import { lstat, mkdir, open, realpath, rm, writeFile } from "node:fs/promises"
+import { isAbsolute, join, relative, sep } from "node:path"
+import { STORAGE_FILE_LIMIT, storageFolder } from "./storage.ts"
 import type { ProjectInstructions } from "./types.ts"
 
 // What a project tells the model about how to work in it, as files. The
@@ -23,18 +24,59 @@ export const MAX_BYTES = 32 * 1024
 
 export type Instructions = { path: string; text: string; cut: boolean }
 
+// The start of a file whose text is given to the model: at most `most`
+// bytes of it, and whether it holds more. Nothing when it is missing, is not
+// an ordinary file, or cannot be read.
+//
+// With a folder as `within`, the file must really be inside that folder,
+// links followed. A repository can hold a link in place of the file, and
+// one followed anywhere would hand the model, and so the model's provider,
+// whatever it leads to, such as the owner's keys. With null, the file is the
+// owner's own to keep where they like, and a link is followed.
+//
+// The file is opened once and no more of it is read than asked for, so one
+// that is huge, or never ends, costs no more than a small one. Opening does
+// not wait, so a pipe nothing writes to holds nothing up.
+export async function startOfFile(file: string, most: number, within: string | null): Promise<{ bytes: Buffer; more: boolean } | undefined> {
+  let opened: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    const real = await realpath(file)
+    if (within !== null) {
+      const inside = relative(await realpath(within), real)
+      if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return undefined
+    }
+    opened = await open(real, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
+    if (!(await opened.stat()).isFile()) return undefined
+    // One byte past the most, to tell a file that holds more.
+    const room = Buffer.alloc(most + 1)
+    let read = 0
+    while (read < room.length) {
+      const { bytesRead } = await opened.read(room, read, room.length - read, null)
+      if (bytesRead === 0) break
+      read += bytesRead
+    }
+    return { bytes: room.subarray(0, Math.min(read, most)), more: read > most }
+  } catch {
+    return undefined
+  } finally {
+    await opened?.close().catch(() => {})
+  }
+}
+
 // A file's text, or undefined when it is missing or has nothing in it. A
 // file over the limit is cut at the end of a line, with a note saying so.
-export async function readInstructions(path: string): Promise<Instructions | undefined> {
-  const bytes = await readFile(path).catch(() => undefined)
-  if (!bytes) return undefined
-  let text = bytes.subarray(0, MAX_BYTES).toString("utf8")
-  if (bytes.length > MAX_BYTES) {
+// `within` is the project's folder for a project's file, which is read only
+// when it really is inside it, or null for the owner's own (see `startOfFile`).
+export async function readInstructions(path: string, within: string | null): Promise<Instructions | undefined> {
+  const start = await startOfFile(path, MAX_BYTES, within)
+  if (!start) return undefined
+  let text = start.bytes.toString("utf8")
+  if (start.more) {
     const lastBreak = text.lastIndexOf("\n")
     text = `${(lastBreak > 0 ? text.slice(0, lastBreak) : text.replace(/�+$/, "")).trimEnd()}\n\n[This file is longer than 32 KiB, so the rest was left out. Read ${path} if you need it.]`
   }
   text = text.trim()
-  return text === "" ? undefined : { path, text, cut: bytes.length > MAX_BYTES }
+  return text === "" ? undefined : { path, text, cut: start.more }
 }
 
 // The file that holds the owner's notes for a project, or nothing when the
@@ -52,7 +94,7 @@ export async function repoInstructions(project: string): Promise<{ used?: Instru
   let used: Instructions | undefined
   const ignored: string[] = []
   for (const name of REPO_FILES) {
-    const found = await readInstructions(join(project, name))
+    const found = await readInstructions(join(project, name), project)
     if (!found) continue
     if (used === undefined) used = found
     else ignored.push(name)
@@ -61,11 +103,14 @@ export async function repoInstructions(project: string): Promise<{ used?: Instru
 }
 
 // What the Settings tab shows: the repository's file, as the model is given
-// it, and the owner's notes whole, as they are written.
+// it, and the owner's notes whole, as they are written. The notes are read
+// as they are for the model, so a file the model is not given is not shown
+// as notes; and as far as Storage reads a file of the `.evie` folder, which
+// is past the most that can be saved, so notes too long to save are seen whole.
 export async function readProjectInstructions(project: string, dataFolder: string): Promise<ProjectInstructions> {
   const { used, ignored } = await repoInstructions(project)
   const file = notesPath(project, dataFolder)
-  const notes = file === undefined ? "" : await readFile(file, "utf8").catch(() => "")
+  const notes = file === undefined ? "" : ((await startOfFile(file, STORAGE_FILE_LIMIT, project))?.bytes.toString("utf8") ?? "")
   return {
     ...(used !== undefined && { repo: { name: used.path.slice(project.length + 1), text: used.text, cut: used.cut } }),
     ignored,

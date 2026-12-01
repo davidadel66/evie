@@ -2,6 +2,7 @@ import { accessSync, constants, statSync } from "node:fs"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path"
+import { makeDataFolder } from "../core/store.ts"
 import { dataFolder, loadSettings, type Settings } from "../index.ts"
 import { OPENROUTER_KEYS } from "../plugins/openrouter.ts"
 import { WEB_KEYS } from "../plugins/web.ts"
@@ -102,7 +103,7 @@ export async function runService(env: Settings, [action]: string[], computer: Co
 
   if (action === "install") {
     // The log is written in the data folder, which launchd does not make.
-    await mkdir(home, { recursive: true })
+    await makeDataFolder(home)
     // One that is loaded already is running an older version: it is stopped
     // and unloaded, so that the new file is the one that runs. Its file is
     // replaced only once it is, so one that cannot be stopped is left whole.

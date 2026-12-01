@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite"
+import { mkdir } from "node:fs/promises"
 
 // One step that changes the shape of the tables. Steps are only ever added
 // to the end of the list: a step that has run on someone's data folder is
@@ -63,7 +64,25 @@ export const MIGRATIONS: Migration[] = [
     db.run("ALTER TABLE project ADD COLUMN icon TEXT")
     db.run("ALTER TABLE project ADD COLUMN colour TEXT")
   },
+  // 6: an index of each session's events by their type, in order. A
+  // session's latest event of one type, such as its name, its branch or the
+  // start of its turn, is then found in one step. By the log's key alone it
+  // is found by reading the log back from its end, and one written once, as
+  // the session started, is met only at the far end of it. Made only if it
+  // is not there, so that two programs that open an older database at the
+  // same moment, as the server and `evie token` can, both get through.
+  (db) => {
+    db.run("CREATE INDEX IF NOT EXISTS event_by_type ON event (session, type, seq)")
+  },
 ]
+
+// Makes the data folder, if it is not there yet, for its owner alone to
+// read: it holds every conversation, and whatever the tools read into them.
+// Made with the mode a folder is given when none is asked for, any other
+// user of the computer could read it. One that is there keeps the mode it has.
+export async function makeDataFolder(home: string): Promise<void> {
+  await mkdir(home, { recursive: true, mode: 0o700 })
+}
 
 // Opens Evie's one database file and brings its tables up to date.
 //

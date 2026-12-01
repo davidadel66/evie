@@ -18,6 +18,11 @@ import { cn } from "./lib/utils.ts"
 
 export type ModelDimensions = { x: number; y: number; z: number }
 
+// How many more times at most the model is drawn after the last change its
+// controls told of. A turn has come to rest long before, and the drawing
+// has stopped with it; this only ends one that never quite would.
+const AT_MOST = 1000
+
 export function ModelView({
   url,
   type,
@@ -33,13 +38,17 @@ export function ModelView({
 }) {
   const container = useRef<HTMLDivElement>(null)
   const resetRef = useRef<(() => void) | undefined>(undefined)
+  const redrawRef = useRef<(() => void) | undefined>(undefined)
   const [zoomArmed, setZoomArmed] = useState(full)
   const zoomArmedRef = useRef(full)
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
   const [errorText, setErrorText] = useState<string>()
 
+  // Drawn again as the wheel is given to it or taken back, which is when
+  // the controls are told whether they may zoom.
   useEffect(() => {
     zoomArmedRef.current = full || zoomArmed
+    redrawRef.current?.()
   }, [full, zoomArmed])
 
   // Disarm wheel-zoom when clicking outside the viewer in the conversation.
@@ -115,14 +124,55 @@ export function ModelView({
     const onWheelCapture = () => syncZoom()
     renderer.domElement.addEventListener("wheel", onWheelCapture, { capture: true, passive: true })
 
+    // Drawn when something has changed, and not at every frame for as long
+    // as it is on the page: when it is turned or zoomed, which the controls
+    // tell of, when the model has loaded, when a file it shows arrives
+    // after that, and when the viewer changes size.
+    // A turn carries on after the pointer lets go, each drawing moving it
+    // on by a little less, so it is drawn again until a drawing leaves the
+    // camera exactly where it was: it then rests where it would have come
+    // to rest drawn at every frame. Out of sight, it is not drawn, and is
+    // once it is in sight again.
     let frame = 0
-    const animate = () => {
-      frame = requestAnimationFrame(animate)
+    let left = 0
+    let inSight = true
+    const was = { place: new THREE.Vector3(), turn: new THREE.Quaternion() }
+    const draw = () => {
+      frame = 0
       controls.enableZoom = full || zoomArmedRef.current
+      was.place.copy(camera.position)
+      was.turn.copy(camera.quaternion)
       controls.update()
       renderer.render(scene, camera)
+      const moved = !camera.position.equals(was.place) || !camera.quaternion.equals(was.turn)
+      if (moved && left > 0) {
+        left -= 1
+        ask()
+      }
     }
-    animate()
+    const ask = () => {
+      if (inSight) frame ||= requestAnimationFrame(draw)
+    }
+    const redraw = () => {
+      left = AT_MOST
+      ask()
+    }
+    controls.addEventListener("change", redraw)
+    redrawRef.current = redraw
+    redraw()
+    // Every loader fetches through this, which is told as each file one of
+    // them asked for arrives, and the model is drawn again then. A loader
+    // can hand the model over before all it shows has come: an OBJ's
+    // materials start fetching the pictures they name and do not wait for
+    // them, so a picture that came after the model was drawn would not be
+    // seen until something else had it drawn again.
+    const loading = new THREE.LoadingManager()
+    loading.onProgress = redraw
+    const sight = new IntersectionObserver((seen) => {
+      inSight = seen.at(-1)?.isIntersecting ?? true
+      if (inSight) redraw()
+    })
+    sight.observe(host)
 
     const resize = new ResizeObserver(() => {
       const w = host.clientWidth
@@ -131,12 +181,13 @@ export function ModelView({
       camera.aspect = w / h
       camera.updateProjectionMatrix()
       renderer.setSize(w, h)
+      redraw()
     })
     resize.observe(host)
 
     ;(async () => {
       try {
-        const object = await loadObject(url, type)
+        const object = await loadObject(url, type, loading)
         if (cancelled) {
           disposeObject(object)
           return
@@ -166,6 +217,7 @@ export function ModelView({
         initialTarget = new THREE.Vector3(0, 0, 0)
         initialPos = new THREE.Vector3(dist * 0.65, dist * 0.45, dist * 0.75)
         resetCamera()
+        redraw()
         setStatus("ready")
       } catch (cause) {
         if (cancelled) return
@@ -177,7 +229,11 @@ export function ModelView({
     return () => {
       cancelled = true
       resetRef.current = undefined
+      redrawRef.current = undefined
+      // A file still on its way has nothing left to be drawn on.
+      loading.onProgress = () => {}
       cancelAnimationFrame(frame)
+      sight.disconnect()
       resize.disconnect()
       renderer.domElement.removeEventListener("wheel", onWheelCapture, { capture: true })
       controls.dispose()
@@ -222,14 +278,16 @@ export function ModelView({
   )
 }
 
-async function loadObject(url: string, type: string): Promise<THREE.Object3D> {
+// `loading` is what every loader fetches through, so that the viewer is
+// told of each file as it arrives, those that come after the model too.
+async function loadObject(url: string, type: string, loading: THREE.LoadingManager): Promise<THREE.Object3D> {
   if (type === "model/gltf-binary" || type === "model/gltf+json") {
-    const loader = new GLTFLoader()
+    const loader = new GLTFLoader(loading)
     const gltf = await loader.loadAsync(url)
     return gltf.scene
   }
   if (type === "model/stl") {
-    const loader = new STLLoader()
+    const loader = new STLLoader(loading)
     const geometry = await loader.loadAsync(url)
     geometry.computeVertexNormals()
     const material = new THREE.MeshStandardMaterial({ color: 0xd8d3c8, roughness: 0.48, metalness: 0.15 })
@@ -237,14 +295,14 @@ async function loadObject(url: string, type: string): Promise<THREE.Object3D> {
   }
   if (type === "model/obj") {
     // Check if the OBJ declares an `mtllib` and try loading its materials from the same pass folder.
-    const objLoader = new OBJLoader()
+    const objLoader = new OBJLoader(loading)
     const text = await (await fetch(url)).text()
     const mtlMatch = /^\s*mtllib\s+(.+)$/im.exec(text)
     if (mtlMatch) {
       const mtlName = mtlMatch[1]!.trim()
       const base = url.slice(0, url.lastIndexOf("/") + 1)
       try {
-        const mtlLoader = new MTLLoader()
+        const mtlLoader = new MTLLoader(loading)
         mtlLoader.setResourcePath(base)
         const materials = await mtlLoader.loadAsync(`${base}${encodeURIComponent(mtlName)}`)
         materials.preload()

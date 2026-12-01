@@ -29,8 +29,9 @@ export type DashboardRunnerOptions = {
   startWithin?: number
 }
 
-// A live dashboard's app: where it answers, and the command that starts it, if any.
-export type LiveApp = { project: string; folder: string; dashboard: string; url: string; start?: string }
+// A live dashboard's app: where it answers, the command that starts it, if
+// any, and the names in Evie's environment it is started without.
+export type LiveApp = { project: string; folder: string; dashboard: string; url: string; start?: string; withheld: readonly string[] }
 
 // Whether the app answers now, and if so whether it had to be started for
 // it; otherwise why not, with the end of what it printed.
@@ -166,7 +167,7 @@ export function createDashboardRunner(options: DashboardRunnerOptions): Dashboar
     } catch {
       // Opening it to start the app says why it cannot be written.
     }
-    const running = startCommand(command, app.folder, logFile)
+    const running = startCommand(command, app.folder, logFile, app.withheld)
     if (running.pid === undefined) {
       const ended = await running.ended
       return { ok: false, status: "failed", message: `Its start command could not be run: ${ended.problem}` }

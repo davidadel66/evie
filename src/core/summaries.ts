@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite"
-import { NOT_ACTIVITY } from "./log.ts"
+import { NOT_ACTIVITY, latestOf } from "./log.ts"
 import type { SessionState, SessionSummary, SummaryEvent } from "./types.ts"
 
 // Summaries: one line for each session, for a client to list sessions by
@@ -29,9 +29,12 @@ export type Summaries = {
 }
 
 // What a summary is worked out from: the session's own row, and a few
-// events read from the ends of its log. Each is read through the log's key,
-// a session and an event's number, from the end that holds it, so only a
-// few of each session's events are read however long its log is.
+// events of its log. Its latest activity is read from the log's end, through
+// the log's key, a session and an event's number. An event of one type, such
+// as its first message, its name, its branch or the start of its turn, can
+// be anywhere in the log, and is read through the index of events by type
+// (see `latestOf`). So only a few of each session's events are read,
+// however long its log is.
 type Row = {
   id: string
   project: string | null
@@ -61,8 +64,8 @@ const COLUMNS = `session.id, session.project, session.created,
   (SELECT CASE type WHEN 'settled' THEN time END FROM event WHERE event.session = session.id AND (type = 'settled' OR NOT ${NOT_ACTIVITY}) ORDER BY seq DESC LIMIT 1) AS handTime,
   (SELECT body FROM event WHERE event.session = session.id AND type = 'user_message' ORDER BY seq LIMIT 1) AS first,
   (SELECT body FROM event WHERE event.session = session.id AND type = 'named' ORDER BY seq DESC LIMIT 1) AS named,
-  (SELECT type FROM event WHERE event.session = session.id AND type IN ('turn_start', 'turn_end') ORDER BY seq DESC LIMIT 1) AS turn,
-  (SELECT CASE type WHEN 'branch' THEN body END FROM event WHERE event.session = session.id AND type IN ('branch', 'moved') ORDER BY seq DESC LIMIT 1) AS branch`
+  (SELECT type FROM event WHERE event.session = session.id AND event.seq = ${latestOf("session.id", ["turn_start", "turn_end"])}) AS turn,
+  (SELECT CASE type WHEN 'branch' THEN body END FROM event WHERE event.session = session.id AND event.seq = ${latestOf("session.id", ["branch", "moved"])}) AS branch`
 
 // How long a session goes without activity before it settles by itself.
 const SETTLES_AFTER = 7 * 24 * 60 * 60_000

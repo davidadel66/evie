@@ -30,6 +30,8 @@ export async function startEvie(
     openFolder?: NonNullable<EvieOptions["openFolder"]>
     // Open the session as a client that shows questions and answers them.
     questions?: boolean
+    // Names in the environment that commands are started without, besides the plugins' keys.
+    withhold?: readonly string[]
   } = {},
 ) {
   const home = options.home ?? (await mkdtemp(join(tmpdir(), "evie-home-")))
@@ -50,6 +52,7 @@ export async function startEvie(
     ...(options.compaction && { compaction: options.compaction }),
     ...(options.quietCheckEvery !== undefined && { quietCheckEvery: options.quietCheckEvery }),
     ...(options.openFolder && { openFolder: options.openFolder }),
+    ...(options.withhold && { withhold: options.withhold }),
   }).catch(async (error) => {
     await remove()
     throw error

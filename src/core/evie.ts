@@ -1,4 +1,4 @@
-import { mkdir, rm } from "node:fs/promises"
+import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join, relative, sep } from "node:path"
 import { createTurnChanges, readBranch, readBranchSides, readUncommitted, readUncommittedSides } from "./changes.ts"
@@ -9,7 +9,7 @@ import { createInbox } from "./inbox.ts"
 import { createJobs, EndNotKnown, readOutput } from "./jobs.ts"
 import { createEventLog } from "./log.ts"
 import { triggerSize } from "./compaction.ts"
-import { createLoop, currentModel, type Loop } from "./loop.ts"
+import { createLoop, type Loop } from "./loop.ts"
 import { readGitStatus } from "./git-status.ts"
 import { openOnThisComputer } from "./open-folder.ts"
 import { branchOf, createProjects, inGit, keepEvieOutOfGit, makeProject } from "./projects.ts"
@@ -19,7 +19,7 @@ import { listProjectFiles } from "./project-files.ts"
 import { readUsage } from "./usage.ts"
 import { readProjectInstructions, writeProjectInstructions } from "./instructions.ts"
 import { countStorage, deleteStorage, listStorage, readStorage, storageFileAt } from "./storage.ts"
-import { openStore } from "./store.ts"
+import { makeDataFolder, openStore } from "./store.ts"
 import { createSummaries, nameOf } from "./summaries.ts"
 import { MESSAGE_LIMIT, MESSAGE_TOO_LONG, PAGE_BYTES, type Ask, type Children, type Commands, type Core, type EvieEvent, type Host, type JobRecord, type JobWork, type Plugin, type Project, type ProjectSettings, type Provider, type SettingsEditor } from "./types.ts"
 
@@ -69,6 +69,10 @@ export type EvieOptions = {
   // What opens a project's folder on this computer: its file manager when
   // left out, which is for tests to change.
   openFolder?: (folder: string) => Promise<void>
+  // Names in Evie's own environment, besides the keys its plugins read,
+  // that the commands it starts are not given, such as the token a client
+  // connects with, which the program that starts Evie knows the name of.
+  withhold?: readonly string[]
 }
 
 // How long reading how full a conversation is waits for a model's limit to
@@ -128,8 +132,8 @@ const RESTARTS_WINDOW = 5 * 60_000
 // back their host and the provider sessions there use. Fails, saying why,
 // when they cannot be set up together, as when two register a tool of the
 // same name, or none registers a provider.
-export async function setUpPlugins(plugins: readonly Plugin[], project: Project | null): Promise<{ host: Host; hooks: HookRunner; provider: Provider }> {
-  const { host, hooks } = await createHost(plugins, project)
+export async function setUpPlugins(plugins: readonly Plugin[], project: Project | null, withhold: readonly string[] = []): Promise<{ host: Host; hooks: HookRunner; provider: Provider }> {
+  const { host, hooks } = await createHost(plugins, project, withhold)
   host.commands.add({
     name: "compact",
     description: "Replace the older part of the conversation with a summary, to save room.",
@@ -199,7 +203,11 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
     const given = project && options.projectSettings ? await options.projectSettings(project, { ask }) : []
     const own: ProjectSettings = "plugins" in given ? given : { plugins: given }
     const kept = options.plugins.filter((plugin) => !own.disable?.includes(plugin.name))
-    const { host, hooks, provider } = await setUpPlugins([...kept, ...own.plugins], project)
+    // A key is in Evie's environment whichever plugins a project uses, so
+    // the keys of every global plugin are kept from its commands, those of
+    // one it switches off too.
+    const withhold = [...(options.withhold ?? []), ...options.plugins.flatMap((plugin) => (plugin.keys ?? []).map((key) => key.name))]
+    const { host, hooks, provider } = await setUpPlugins([...kept, ...own.plugins], project, withhold)
     return {
       host,
       hooks,
@@ -238,11 +246,19 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
   await scopeFor(null, async () => null)
 
   const home = dataFolder(options.env)
-  await mkdir(home, { recursive: true })
+  await makeDataFolder(home)
   const db = openStore(join(home, "evie.db"))
   const log = createEventLog(db)
   const inbox = createInbox(db)
   const projects = createProjects(db, home)
+
+  // The model a session is using, as `currentModel` tells it from the
+  // session's events: the last one it was switched to, read from the log
+  // alone, without the rest of it, or the one it started with.
+  const modelOf = (session: string, startedWith: string) => {
+    const switched = log.last(session, ["model_changed"])
+    return switched?.type === "model_changed" ? switched.body.model : startedWith
+  }
 
   const listeners = new Set<(event: EvieEvent) => void>()
   const deliver = (event: EvieEvent) => {
@@ -359,8 +375,8 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
       if (open) return open
       const left = settleLeft(id)
       // It carries on with the model it was given, which its log records.
-      const parentModel = currentModel(log.events(session), sessions.get(session)!.model)
-      const opened = startLoop({ session: id, project, scope, model: currentModel(log.events(id), parentModel), canAnswer: false, parent: session })
+      const parentModel = modelOf(session, sessions.get(session)!.model)
+      const opened = startLoop({ session: id, project, scope, model: modelOf(id, parentModel), canAnswer: false, parent: session })
       carryOn(id, opened, left)
       return opened
     }
@@ -373,7 +389,7 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
       async start(input) {
         if (closed) throw new Error("evie is closing.")
         if (projects.parentOf(session) !== undefined) throw new Error("A subagent cannot start subagents of its own.")
-        const model = input.model?.trim() || currentModel(log.events(session), sessions.get(session)!.model)
+        const model = input.model?.trim() || modelOf(session, sessions.get(session)!.model)
         const id = projects.createSession(project, session, {
           ...(input.agent !== undefined && { agent: input.agent }),
           ...(input.readOnly && { readOnly: true }),
@@ -794,7 +810,7 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
   function nameByEvie(session: string, text: string): void {
     if (closed || typeof text !== "string" || projects.projectOf(session) === undefined) return
     const name = oneLine(text)
-    if (name === "" || log.events(session).some((event) => event.type === "named")) return
+    if (name === "" || log.last(session, ["named"]) !== undefined) return
     emit(log.append(session, "named", { name }))
   }
 
@@ -1125,7 +1141,7 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
     const text = await command.run(input.args, {
       session: input.session,
       project,
-      model: currentModel(log.events(input.session), startedWith),
+      model: modelOf(input.session, startedWith),
       setModel: (model) => setModel({ session: input.session, model }),
       compact: () => loop.compactNow(),
       // Read each time it is asked, since a turn can start while a command runs.
@@ -1150,7 +1166,7 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
   async function readContext(input: Commands["read_context"]["input"]): Promise<Commands["read_context"]["output"]> {
     if (input.session !== undefined) {
       const { loop, model: startedWith } = open(input.session)
-      const model = currentModel(log.events(input.session), startedWith)
+      const model = modelOf(input.session, startedWith)
       return { model, ...(await loop.measure(AbortSignal.timeout(LOOK_UP_WITHIN))) }
     }
     // A new session's: in a project whose own settings have been read since
@@ -1245,7 +1261,9 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
         const found = await liveDashboard(projectId, id)
         if (found === undefined) return { status: "failed", message: `There is no live dashboard "${id}" in this workspace's .evie/evie.json now.` }
         const { project, entry } = found
-        const app = { project: project.id, folder: project.folder, dashboard: entry.id, url: entry.url, ...(entry.start !== undefined && { start: entry.start }) }
+        // Started without what a command of the project's sessions is started without.
+        const { withheld } = (built.get(project.id) ?? built.get(null)!).host
+        const app = { project: project.id, folder: project.folder, dashboard: entry.id, url: entry.url, withheld, ...(entry.start !== undefined && { start: entry.start }) }
         const opened = await dashboardApps.ensure(app, stopping.signal, how)
         return opened.ok ? { status: "ready", url: entry.url, started: opened.started } : { status: opened.status, message: opened.message, ...(opened.log !== undefined && { log: opened.log }) }
       },

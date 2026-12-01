@@ -38,6 +38,9 @@ type Attached = { [Name in keyof Hooks]: { plugin: string; handler: Hooks[Name] 
 export async function createHost(
   plugins: readonly Plugin[],
   project: Project | null,
+  // Names in Evie's own environment, besides the plugins' keys, that the
+  // commands Evie starts are not given.
+  withhold: readonly string[] = [],
 ): Promise<{ host: Host; hooks: HookRunner }> {
   const attached: Attached = { before_request: [], before_tool: [], after_tool: [], session_deleted: [] }
   const shared = {
@@ -49,6 +52,8 @@ export async function createHost(
     jobKinds: createRegistry("job kind"),
     changes: createRegistry("change keeper"),
     pullRequests: createRegistry("pull request reader"),
+    // A key a plugin reads is Evie's to use, and is kept from the commands Evie starts.
+    withheld: [...new Set([...withhold, ...plugins.flatMap((plugin) => (plugin.keys ?? []).map((key) => key.name))])],
   } satisfies Omit<Host, "on">
 
   // Every plugin shares the same lists, but each is handed its own copy of

@@ -34,10 +34,14 @@ export function searchTools(ripgrep: string): Tool[] {
       if ("failure" in where) return where.failure
 
       const include = input.include === undefined ? [] : ["--glob", input.include as string]
+      // The file's name comes after `--`, which ends ripgrep's options: a
+      // name that starts with a dash, such as `--pre=sh`, is then a file to
+      // search and not an option to obey. The pattern and the include are
+      // each the value of an option, which ripgrep takes whatever it starts with.
       const found = await runRipgrep(
         ripgrep,
         [...COMMON, "--line-number", "--no-heading", "--with-filename", "--null", "--max-columns", "500",
-          "--max-columns-preview", ...include, "--regexp", pattern, ...where.target],
+          "--max-columns-preview", ...include, "--regexp", pattern, "--", ...where.target],
         where.folder,
         context.signal,
       )

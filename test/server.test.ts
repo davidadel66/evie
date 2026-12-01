@@ -1242,6 +1242,44 @@ test("the replies to a diff's reads, and to reading a changed file's whole sides
   expect(await countAs(own, served.run.session, "command 1")).toEqual({ text: "run 1" })
 })
 
+test("the replies to the reads a page makes as it is used, such as a conversation's history, the lists and how full a conversation is, are not remembered either: each is read afresh, and they take none of the 200 places", async () => {
+  const count = counted()
+  const served = await serveEvie([scriptedProvider([{ text: ["One."] }, { text: ["Two."] }]).plugin, count.plugin])
+  cleanups.push(served.stop)
+  await say(served.run, "first")
+  const { session } = served.run
+  const project = served.run.project!.id
+  const own = await ownLine(served.server.url, served.token)
+  expect(await countAs(own, session, "command 1")).toEqual({ text: "run 1" })
+
+  // A read sent again under the same id is read again: it tells of what has happened since.
+  const history = { type: "read_history", session } as const
+  const eventsIn = (reply: Awaited<ReturnType<typeof own.send>>) => ("result" in reply ? (reply.result as { events: unknown[] }).events.length : -1)
+  const before = eventsIn(await own.send({ id: "history", command: history }))
+  await say(served.run, "second")
+  expect(eventsIn(await own.send({ id: "history", command: history }))).toBeGreaterThan(before)
+
+  // Each answers, or fails, as it does: either way a reply the server could keep.
+  const reads: Command[] = [
+    history,
+    { type: "list_sessions" },
+    { type: "list_projects" },
+    { type: "list_commands", session },
+    { type: "list_models", session },
+    { type: "list_subagents", session },
+    { type: "list_changes", session },
+    { type: "read_context", session },
+    { type: "read_job_output", session, id: "1" },
+    { type: "read_pull_request", project },
+    { type: "read_git_status", project },
+    { type: "read_settings" },
+  ]
+  for (const [at, command] of reads.entries()) for (let n = 1; n <= 17; n++) await own.send({ id: `read ${at} ${n}`, command })
+
+  expect(reads.length * 17).toBeGreaterThan(200)
+  expect(await countAs(own, session, "command 1")).toEqual({ text: "run 1" })
+})
+
 test("a command still being carried out is never pushed out of the server's memory, however many of the device's commands come after it", async () => {
   let runs = 0
   let finish = (_text: string) => {}

@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { files } from "../src/index.ts"
+import { patchFiles } from "../src/plugins/files/patch.ts"
 import { toolProject } from "./support/tool-project.ts"
 
 let stop: (() => Promise<void>) | undefined
@@ -217,4 +218,56 @@ test("a line of a file that looks like a patch instruction is still treated as a
   await patch("*** Update File: notes.txt", "@@", " Example:", " *** Update File: demo.txt", "-end", "+END")
 
   expect(await text("notes.txt")).toBe(notes.replace("end\n", "END\n"))
+})
+
+test("a patch written with Windows line endings is read like any other", async () => {
+  const { call, text, exists } = await project({ "list.txt": "one\n", "old.txt": "x\n" })
+
+  const lines = ["*** Begin Patch", "*** Update File: list.txt", "*** Move to: moved.txt", "@@", "-one", "+1", "*** Delete File: old.txt", "*** Add File: new.txt", "+fresh", "*** End Patch"]
+
+  expect(await call("patch", { patchText: lines.join("\r\n") })).toBe(
+    "Success. Updated the following files:\nM moved.txt (moved from list.txt)\nD old.txt\nA new.txt",
+  )
+  expect(await text("moved.txt")).toBe("1\n")
+  expect(await text("new.txt")).toBe("fresh\n")
+  expect(await exists("old.txt")).toBe(false)
+})
+
+// ---- The files a patch names -------------------------------------------------------------
+
+// The permissions plugin, the guard and undo judge and keep the files a
+// patch names before the tool runs. They are told them by `patchFiles`.
+
+test("the files a patch names, as the checks before the tool are told them, are the ones the tool changes", async () => {
+  const whole = (...lines: string[]) => ["*** Begin Patch", ...lines, "*** End Patch"].join("\n")
+  const ordinary = ["*** Add File: src/new.ts", "+fresh", "*** Update File: src/a.ts", "*** Move to: src/b.ts", "@@", "-a", "+b", "*** Delete File: old.txt"]
+
+  expect(patchFiles(whole(...ordinary))).toEqual(["src/new.ts", "src/a.ts", "src/b.ts", "old.txt"])
+  expect(patchFiles(whole(...ordinary).replaceAll("\n", "\r\n"))).toEqual(["src/new.ts", "src/a.ts", "src/b.ts", "old.txt"])
+  expect(patchFiles(["<<'EOF'", whole("   *** Add File: indented.txt  ", "+x"), "EOF"].join("\n"))).toEqual(["indented.txt"])
+  // The tool takes any space off the ends of a line, such as a non-breaking
+  // one, and a line ends only at a line feed.
+  expect(patchFiles(whole("*** Delete File: a.txt", "\u00a0*** Delete File: /elsewhere/b.txt"))).toEqual(["a.txt", "/elsewhere/b.txt"])
+  expect(patchFiles(whole("*** Add File: a.txt", "+x", "\u3000*** Update File: b.txt\u2003", "\u00a0*** Move to: /elsewhere/c.txt", "@@", "-a", "+b"))).toEqual(["a.txt", "b.txt", "/elsewhere/c.txt"])
+  for (const mark of ["\r", "\u2028", "\u2029"]) {
+    expect(patchFiles(whole(`*** Delete File: a.txt${mark}/../../elsewhere/b.txt`))).toEqual([`a.txt${mark}/../../elsewhere/b.txt`])
+  }
+  // A line of a file's changes that looks like an instruction is not one.
+  expect(patchFiles(whole("*** Update File: notes.txt", "@@", " *** Update File: demo.txt", "-end", "+END"))).toEqual(["notes.txt"])
+})
+
+test("a path with a line break or another control character in it is refused, and nothing is changed", async () => {
+  const { patch, exists } = await project({ "notes.txt": "x\n", "keep.txt": "y\n" })
+  const refusal = (shown: string) =>
+    `The patch is not valid: the path "${shown}" has a line break or another control character in it. Give each path as plain text on one line. Nothing was changed.`
+
+  // A line ends only at a line feed, so what follows one of these is part of the path.
+  for (const [mark, shown] of [["\r", "\\u000d"], ["\u2028", "\\u2028"], ["\u2029", "\\u2029"], ["\t", "\\u0009"], ["\u0085", "\\u0085"]]) {
+    expect(await patch(`*** Delete File: notes.txt${mark}/../keep.txt`)).toBe(refusal(`notes.txt${shown}/../keep.txt`))
+    expect(await patch(`*** Add File: notes.txt${mark}/../new.txt`, "+x")).toBe(refusal(`notes.txt${shown}/../new.txt`))
+  }
+  expect(await patch("*** Update File: notes.txt", "*** Move to: moved\u2028/../keep.txt", "@@", "-x", "+z")).toBe(refusal("moved\\u2028/../keep.txt"))
+  expect(await exists("keep.txt")).toBe(true)
+  expect(await exists("notes.txt")).toBe(true)
+  expect(await exists("new.txt")).toBe(false)
 })

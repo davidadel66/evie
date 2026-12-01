@@ -44,7 +44,10 @@ const READ_ONLY = "A subagent's conversation is read only. Send its session a me
 export function openSubagent(connection: Connection, session: string, options: { working(): boolean; every?: number; page?: number }): Subagent {
   let state = FRESH
   const listeners = new Set<() => void>()
+  // What changes nothing is not told: while the subagent works, what is new
+  // is asked for again and again, and most times there is nothing.
   const set = (next: Partial<ConversationState>) => {
+    if ((Object.keys(next) as (keyof ConversationState)[]).every((key) => state[key] === next[key])) return
     state = { ...state, ...next }
     for (const listener of [...listeners]) listener()
   }
@@ -85,7 +88,11 @@ export function openSubagent(connection: Connection, session: string, options: {
         before = first
       }
       if (closed) return
-      const events = merged(state.events, ...pages)
+      // An event read before is kept as the object it was, and the list of
+      // them too when none is new, so that what the page worked out from
+      // each still stands, and it is drawn again only for what is new.
+      const read = merged(...pages, state.events)
+      const events = read.length === state.events.length ? state.events : read
       set({ opened: true, events, turnRunning: running(events), ...(last === 0 && { earlier }) })
     } catch (cause) {
       if (closed) return

@@ -128,11 +128,37 @@ const COOKIE_LASTS = 400 * 24 * 60 * 60
 // A device sends far fewer commands than this while its line is down, and
 // each reply kept is small.
 const REMEMBERED = 200
-// Commands that only read, whose replies can be large, such as a file read
-// from a workspace's Storage, a diff, or a changed file's whole sides: they
-// are not remembered, so they take none of the places. Carried out again,
-// they change nothing.
-const NOT_REMEMBERED: ReadonlySet<string> = new Set(["list_storage", "read_storage", "count_storage", "list_files", "read_changes", "read_file_sides", "list_dashboards", "read_instructions", "read_usage"])
+// Commands that only read: carried out again, they change nothing, so a
+// reply to one is never remembered, and they take none of the places. Their
+// replies can be large, as a page of a conversation's history is, up to
+// 1 MB, or a file read from a workspace's Storage, a diff, or a changed
+// file's whole sides, and a page makes them all the time: remembered, the
+// last 200 of each device would be held for as long as the server runs.
+// One sent again after the line dropped is also answered with how things
+// stand now, where a remembered reply would tell of before the drop.
+const NOT_REMEMBERED: ReadonlySet<Command["type"]> = new Set<Command["type"]>([
+  "read_history",
+  "list_sessions",
+  "list_projects",
+  "list_commands",
+  "list_models",
+  "list_subagents",
+  "list_changes",
+  "read_changes",
+  "read_file_sides",
+  "read_context",
+  "read_job_output",
+  "read_pull_request",
+  "read_git_status",
+  "read_settings",
+  "read_usage",
+  "read_instructions",
+  "list_storage",
+  "read_storage",
+  "count_storage",
+  "list_files",
+  "list_dashboards",
+])
 // The images an attachment is given back as, to show: those a browser
 // draws and never runs.
 const SHOWN = ["image/png", "image/jpeg", "image/gif", "image/webp"]
@@ -528,7 +554,7 @@ export function startServer(options: ServerOptions): EvieServer {
   // The pass itself is the capability, scoped to that one folder and invalidated
   // immediately if its device's token is revoked. HTML entries get a strict CSP
   // locking them to their own pass prefix and sandboxed so they cannot touch evie.
-  async function previewFile(pathname: string): Promise<Response> {
+  async function previewFile(request: Request, pathname: string): Promise<Response> {
     const rest = pathname.slice(`${PATHS.preview}/`.length)
     const slash = rest.indexOf("/")
     if (slash <= 0) return new Response("Not found.", { status: 404 })
@@ -555,7 +581,21 @@ export function startServer(options: ServerOptions): EvieServer {
     const isEntry = realInside === pass.entry
     const contentType = isEntry ? (pass.entryType.startsWith("text/") ? `${pass.entryType}; charset=utf-8` : pass.entryType) : companionType(real)
     if (contentType === undefined) return new Response("Not found.", { status: 404 })
-    const prefix = `${PATHS.preview}/${id}/`
+    // The pass's folder, by its full address, as the request was made to
+    // it, such as `http://127.0.0.1:3843/preview/<pass>/`. A source that is
+    // only a path is none a browser accepts: it lets in nothing, and the
+    // page is left without its stylesheets, scripts and pictures. Nor does
+    // the page's own origin stand for it: a sandboxed page's origin is not
+    // its address, and `'self'` would mean the whole of evie's address,
+    // where this names the pass's folder and nothing else. The address is
+    // the request's own word, so one that would end a source early, with a
+    // `;` or a `,`, and with it the policy's hold on the page, is given
+    // nothing. Behind something that passes requests on under another
+    // address than the browser uses, as a proxy that serves evie over
+    // HTTPS may, the two differ, and the page's own files are refused.
+    const origin = new URL(request.url).origin
+    if (/[;,]/.test(origin)) return new Response("Not found.", { status: 404 })
+    const prefix = `${origin}${PATHS.preview}/${id}/`
     const csp = isEntry && pass.entryType === "text/html"
       ? `default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' ${prefix}; style-src 'unsafe-inline' ${prefix}; img-src data: blob: ${prefix}; font-src data: ${prefix}; connect-src ${prefix}; media-src data: blob: ${prefix}; frame-ancestors 'self'; sandbox allow-scripts allow-forms`
       : "default-src 'none'; frame-ancestors 'self'"
@@ -638,7 +678,7 @@ export function startServer(options: ServerOptions): EvieServer {
       if (path === PATHS.attachments && request.method === "GET") return attachment(request, server.port!)
       if (path === PATHS.storage && (request.method === "GET" || request.method === "HEAD")) return storageFile(request, server.port!)
       if (path === PATHS.preview && request.method === "POST") return mintPreview(request, server.port!)
-      if (path.startsWith(`${PATHS.preview}/`) && (request.method === "GET" || request.method === "HEAD")) return previewFile(path)
+      if (path.startsWith(`${PATHS.preview}/`) && (request.method === "GET" || request.method === "HEAD")) return previewFile(request, path)
       if (path === PATHS.dashboard && request.method === "POST") return openDashboard(request, server.port!)
       if (path.startsWith(`${PATHS.dashboard}/`)) return dashboardPage(request, path)
       if (path === PATHS.login && request.method === "POST") return login(request, server.port!)
@@ -833,15 +873,89 @@ const cookieIn = (request: Request, port: number) => new Bun.CookieMap(request.h
 // good; the page is asked for afresh each time, so a new version is seen.
 // Each is sent compressed to a browser that can read it: see `fileRoute`.
 // Built, the page loads Shiki's grammars and themes, which colour a diff,
-// from Shiki's own files, which are not built in: see `shikiRoute`.
+// from Shiki's own files, which are not built in: see `shikiRoute`. Built,
+// the page is also sent with its policy: see `pageHeaders`. For `evie serve
+// --dev` Bun serves the page itself, as it bundles it, and a route of that
+// kind takes no headers, so there the page has no policy.
 function appRoutes(app: WebApp | undefined): Record<string, HTMLBundle | ((request: Request) => Response | Promise<Response>)> {
   if (!app) return {}
   if (!("files" in app)) return { [PATHS.page]: app.page, [PATHS.signIn]: app.page }
   const routes: Record<string, (request: Request) => Response | Promise<Response>> = {}
   for (const [path, file] of Object.entries(app.files)) routes[path] = fileRoute(file, "public, max-age=31536000, immutable")
-  for (const path of [PATHS.page, PATHS.signIn]) routes[path] = fileRoute(app.page, "no-cache")
+  const policy = pageHeaders(new TextDecoder().decode(app.page.identity))
+  for (const path of [PATHS.page, PATHS.signIn]) routes[path] = fileRoute(app.page, "no-cache", policy)
   routes[`${shikiAddress()}*`] = shikiRoute()
   return routes
+}
+
+// What the page is sent with, beside what every file is. A signed-in page
+// can have evie run commands on this computer, so a script that got into
+// the page would have the computer, and what the page draws is often the
+// model's choice: a diagram, a 3D model, a document. The policy holds the
+// page to evie's own address: it runs only the scripts built for it, no
+// page may frame it, and nothing it draws can ask another address for
+// anything, which would be a way to send out what the page knows without
+// the owner being asked. It is worked out once, as the server starts, from
+// the page as it is built.
+//
+// The browser is also told to take the page for nothing but a page, and to
+// say nothing of evie's address to a site a link leads to.
+function pageHeaders(page: string): Record<string, string> {
+  const policy = [
+    // Whatever no line below names, from evie's own address only.
+    "default-src 'self'",
+    // The built scripts, those the page loads later with `import()` and
+    // Shiki's files among them, and the inline scripts the page holds, each
+    // by its hash. Never `unsafe-inline` or `unsafe-eval`: nothing the page
+    // loads needs either, Mermaid and the diff view included.
+    ["script-src 'self'", ...inlineScripts(page).map((script) => `'sha256-${new Bun.CryptoHasher("sha256").update(script).digest("base64")}'`)].join(" "),
+    // The built stylesheet. `unsafe-inline`, since the page writes sizes and
+    // places into `style` attributes, and Mermaid and the diff view each
+    // add a <style> of their own. A style runs nothing, and can send
+    // nothing out while pictures and fonts are held to evie's address.
+    "style-src 'self' 'unsafe-inline'",
+    // Shown files and attachments, from their routes. `data:` for the
+    // page's empty icon and a picture Storage reads into the page, and
+    // `blob:` for the thumbnail of a picture attached but not yet sent.
+    "img-src 'self' data: blob:",
+    "font-src 'self'",
+    // What the page's scripts ask for: evie's routes, and the WebSocket,
+    // which `'self'` covers. `blob:` and `data:` are for 3D models, which
+    // three.js reads with fetch: a texture packed inside a .glb, through a
+    // `blob:` address it makes for it, and a buffer or texture written into
+    // a .gltf as a `data:` address. Neither leaves the browser. Without
+    // them a .glb is drawn with no textures, and such a .gltf not at all.
+    // An address elsewhere, which a model's file can name, is refused.
+    "connect-src 'self' blob: data:",
+    // A shown PDF, in the browser's own view, and the sandboxed frames of
+    // mockups and dashboards, which are all at evie's address.
+    "frame-src 'self'",
+    // The diff's colouring workers, built beside the page. `blob:` is for a
+    // worker a library starts from a script it holds, as three.js's
+    // decoders of compressed models do; nothing the page loads does yet.
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    // No <base> to move the page's addresses, and no form sent anywhere:
+    // the page handles its forms itself.
+    "base-uri 'none'",
+    "form-action 'none'",
+    // No page may frame this one. Another page on this computer, at
+    // another port, is the same site to the browser, which sends the
+    // sign-in cookie with it: framed, evie's page could be drawn under that
+    // page's own buttons, for the owner to click through.
+    "frame-ancestors 'none'",
+  ]
+  return { "Content-Security-Policy": policy.join("; "), "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" }
+}
+
+// Each inline script of a page, as a browser reads it to take its hash: what
+// stands between a script tag that names no file and the tag that ends it,
+// with each line ended as a browser ends it. What is in a comment is not
+// the page's own. A tag read wrongly here would give a hash no script has,
+// and the browser would refuse the script, not let another in.
+function inlineScripts(page: string): string[] {
+  const found = [...page.matchAll(/<!--[\s\S]*?-->|<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)]
+  return found.filter((match) => match[1] !== undefined && !/(^|\s)src\s*=/i.test(match[1])).map((match) => match[2]!.replace(/\r\n?/g, "\n"))
 }
 
 // A message from a client, when it has the shape of one. Whether the command

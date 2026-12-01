@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
-import { openStore } from "../core/store.ts"
+import { makeDataFolder, openStore } from "../core/store.ts"
 import { ask, createEvie, dataFolder, files, jobs, shell, subagents, type Plugin, type Settings } from "../index.ts"
 import { scriptedProvider, type ScriptedReply } from "../plugins/scripted.ts"
 import { fail, print, reason } from "./common.ts"
@@ -230,7 +230,7 @@ export async function seed(env: Settings) {
   if (!env.EVIE_HOME) fail(`EVIE_HOME is not set, so the seed would fill the everyday data folder, ${everyday}. ${another}`)
   if (sameFolder(env.EVIE_HOME!, everyday)) fail(`EVIE_HOME names the everyday data folder, ${everyday}. ${another}`)
   const home = dataFolder(env)
-  await mkdir(home, { recursive: true }).catch(fail)
+  await makeDataFolder(home).catch(fail)
   let count = 0
   try {
     count = sessionsIn(home)
