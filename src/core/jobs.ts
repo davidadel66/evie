@@ -304,13 +304,17 @@ export function createJobs(options: {
     stopAllIn(session, why) {
       // When Evie is closing, the closing stops every job and says so itself.
       if (closing) return
-      for (const running of (all.get(session) ?? []).filter(({ job }) => job.status === "running")) stopBecause(running, "session", why)
+      // A job someone has already asked to stop is on its way down, and
+      // stays listed as running until it has gone: it is not stopped, or
+      // noted, a second time.
+      for (const running of (all.get(session) ?? []).filter(({ job, stoppedBy }) => job.status === "running" && stoppedBy === undefined)) stopBecause(running, "session", why)
     },
 
     stopAll() {
       closing = true
       const live = [...all.values()].flat().filter(({ job }) => job.status === "running")
-      for (const running of live) stopForClosing(running)
+      // One stopped with its session a moment ago has its note already.
+      for (const running of live) if (running.stoppedBy !== "session") stopForClosing(running)
       // Work that will not stop must not keep Evie from closing.
       const patience = new Promise<void>((resolve) => setTimeout(resolve, 3000).unref())
       return Promise.race([Promise.allSettled(live.map(({ work }) => work.done)).then(() => {}), patience])

@@ -325,6 +325,25 @@ test("a subagent stopped in the middle of a turn has its background commands sto
   expect(jobOfChild().at(-1)).toBe("stopped")
 })
 
+test("a subagent stopped twice is told once of each background command that was stopped", async () => {
+  const { run } = await start(
+    [{ calls: [hand("Serve the page.")] }, { text: "Started." }],
+    [{ calls: [{ name: "shell", input: { command: "sleep 30", background: true } }] }, { text: "A server is running." }],
+    [shell()],
+  )
+  await say(run, "go")
+  const child = childId(run)
+  while (!stored(run.events).some((event) => event.session === child && event.type === "turn_end")) await until(run, (event) => event.type === "turn_end")
+
+  // The second stop comes while the command is still on its way down.
+  await run.evie.send({ type: "run_command", session: run.session, name: "jobs", args: "stop 1" })
+  await run.evie.send({ type: "run_command", session: run.session, name: "jobs", args: "stop 1" })
+  while (notes(run).length < 1) await until(run, (event) => event.type === "note")
+
+  const toldChild = stored(run.events).flatMap((event) => (event.session === child && event.type === "note" ? [event.body.text] : []))
+  expect(toldChild).toEqual(["Background job 1 (sleep 30) was stopped because you were stopped. Start it again if it is still needed."])
+})
+
 test("when Evie closes, a subagent's background command is noted as stopped once, by the closing", async () => {
   const { run } = await start(
     [{ calls: [hand("Serve the page.")] }, { text: "Started." }],

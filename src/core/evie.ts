@@ -420,6 +420,12 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
         loop.cancel()
         // It is told of each, so that it knows if it is given more work.
         jobs.stopAllIn(id, "you were stopped")
+        // A tool call the cancel cut short can still hand a command over as
+        // a job while its turn winds down. Those are stopped once it has.
+        void loop.idle().then(
+          () => jobs.stopAllIn(id, "you were stopped"),
+          () => {},
+        )
       },
       name: (id) => {
         const found = projects.subagentsOf(session).find((each) => each.id === id)
