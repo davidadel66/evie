@@ -1382,6 +1382,42 @@ test("a backslash at the end of the line that starts a heredoc joins the next li
   expect(ran).toEqual([])
 })
 
+test("a rule that denies holds for a command written after a redirect or a list item, or with quotes or a backslash in its words", async () => {
+  const { attempt, asked, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+
+  // The shell takes redirects and settings written before a command off it, and runs the command:
+  // given to /bin/sh with the push made an echo, each ran.
+  for (const command of [
+    "2>&1 git push origin main",
+    ">/dev/null git push origin main",
+    "> /dev/null 2>&1 git push origin main",
+    "< /dev/null git push origin main",
+    '>"my log.txt" git push origin main',
+    "2>> errors.log git push origin main",
+    "<<EOF git push origin main\nsome text\nEOF",
+    "made[0]=x git push origin main",
+    "made[0]=x other+=y git push origin main",
+    'git -c "user.name=a b" push origin main',
+    "true && 2>&1 git push origin main",
+    // The shell takes quotes and backslashes off a word before the program is given it.
+    "git 'push' origin main",
+    'git "push" origin main',
+    '"git" push origin main',
+    'g""it pu\'\'sh origin main',
+    "\\git push origin main",
+    "git p\\ush origin main",
+  ]) {
+    expect(`${command} => ${await attempt(shell(command))}`).toStartWith(`${command} => Not allowed: one of the owner's rules denies this.`)
+  }
+  expect(ran).toEqual([])
+
+  // A redirect after the command, and a command that is not the one denied, run as before.
+  for (const command of ["git status > status.txt 2>&1", "2>&1 git status", ">/dev/null git fetch origin", "echo 'git push origin main' > notes.md", "git commit -m 'git push origin main, by hand'", "git 'status'"]) {
+    expect(`${command} => ${await attempt(shell(command))}`).toBe(`${command} => done`)
+  }
+  expect(asked).toEqual([])
+})
+
 test("a # in everyday commands is read as before: a comment after a blank, and part of the word anywhere else", async () => {
   expect(partsOf("ls -la # list everything")).toEqual(["ls -la # list everything"])
   expect(partsOf("ls -la # it's all here\npwd # that's it")).toEqual(["ls -la # it's all here", "pwd # that's it"])

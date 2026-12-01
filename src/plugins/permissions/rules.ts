@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import type { CheckedToolCall } from "../../core/types.ts"
 import { patchFiles } from "../files/patch.ts"
 import { followLinks } from "../guard.ts"
-import { cdTarget, isReadOnly, leavesForHome, partsOf, placesIn, plainWords, readSurely, startOf, withoutQuotes } from "./shell.ts"
+import { cdTarget, isReadOnly, leavesForHome, partsOf, placesIn, plainOf, plainWords, readSurely, startOf, withoutQuotes } from "./shell.ts"
 
 // The rules of the permissions plugin: what a tool call is about to do, and
 // whether that is allowed, denied, or needs the owner's say-so. This file
@@ -234,7 +234,6 @@ export function actsOf(call: CheckedToolCall, folder: string | null): Act[] {
 
 // ---- Matching -------------------------------------------------------------------------
 
-const plainOf = (part: string) => plainWords(part).words.join(" ")
 const escaped = (text: string) => text.replace(/[.+?^${}()|[\]\\]/g, "\\$&")
 // File names differ only by case on a Mac, so there a rule must not either.
 const anyCase = process.platform === "darwin" ? "i" : ""

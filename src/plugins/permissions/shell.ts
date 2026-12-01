@@ -241,13 +241,18 @@ const LOOKED_PAST = ["then", "do", "else", "elif", "if", "while", "until", "!", 
 // where `time` is a program, `time -o` writes a file. Each is listed with
 // the one option of its own that is known to do nothing of the kind.
 const OPTIONS_DO_MORE: Record<string, string | undefined> = { env: "-i", time: "-p" }
-const isAssignment = (word: string) => /^\w+=/.test(word)
+// `NAME=value`, and for a list `NAME[2]=value` and `NAME+=value`.
+const isAssignment = (word: string) => /^\w+(\[[^\]]*\])?\+?=/.test(word)
+// A redirect, such as `2>&1`, `>out` and `<<EOF`; and one that is only the
+// sign, as `>` and `2>>` are, and has what it points to as the next word.
+const REDIRECT = /^(\d*[<>]|&>)/
+const REDIRECT_ALONE = /^(\d*(<<<|<<-?|<>|>>|>\||[<>]&?)|&>>?)$/
 // git's own options that take a value as the next word.
 const GIT_TAKES_VALUE = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"]
 
 // A command as its plain words: with the words that only introduce it taken
-// off the front, along with any `NAME=value` settings, and git's own options
-// that come before its subcommand.
+// off the front, along with any `NAME=value` settings and any redirects
+// written before it, and git's own options that come before its subcommand.
 //   `altered`  settings or options were taken off that can change what the
 //              command does, so it is not known to be harmless
 //   `byPath`   the program was named by a path, such as ./ls, so it is not
@@ -260,6 +265,10 @@ export function plainWords(part: string): { words: string[]; altered: boolean; b
     if (isAssignment(words[0]!)) {
       altered = true
       words = words.slice(1)
+    } else if (REDIRECT.test(words[0]!)) {
+      // `2>&1 git push` is a push: the shell takes the redirect off and runs the rest.
+      altered = true
+      words = words.slice(REDIRECT_ALONE.test(words[0]!) ? 2 : 1)
     } else if (LOOKED_PAST.includes(words[0]!)) {
       const harmless = OPTIONS_DO_MORE[words[0]!]
       words = words.slice(1)
@@ -285,6 +294,17 @@ export function plainWords(part: string): { words: string[]; altered: boolean; b
     words = ["git", ...words.slice(at)]
   }
   return { words: words.map((word) => word.replace(/[)}]+$/, "")).filter((word) => word !== ""), altered, byPath, gitIn }
+}
+
+// A command in one line of its plain words (see `plainWords`), each as the
+// shell hands it to the program, with its quotes and backslashes taken off:
+// `2>&1 g''it "push" origin` is `git push origin`. A rule that denies a
+// command is held against this as well as against the command as written.
+export function plainOf(part: string): string {
+  const { text, unquote } = setQuotesAside(part)
+  // A space inside a quoted word is kept from parting it while the words are gone through.
+  const handed = text.split(/\s+/).map((word) => unquote(word).replace(/["'\\]/g, "").replace(/\s/g, "\u0001"))
+  return plainWords(handed.join(" ")).words.join(" ").replaceAll("\u0001", " ")
 }
 
 // Tools whose first argument says what they do, so a rule names both words.
