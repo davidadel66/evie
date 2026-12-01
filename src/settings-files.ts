@@ -24,6 +24,7 @@ import { subagents } from "./plugins/subagents.ts"
 import { sync } from "./plugins/sync.ts"
 import { undo } from "./plugins/undo.ts"
 import { web } from "./plugins/web.ts"
+import { dashboards } from "./plugins/dashboards.ts"
 import { youtube } from "./plugins/youtube.ts"
 import { replaceFile, type Settings } from "./settings.ts"
 
@@ -198,6 +199,7 @@ const BUILT_IN: Record<string, (options: Record<string, unknown>, context: Conte
   sync: (_options, context) => sync({ dataFolder: context.home, setting: context.syncSetting }),
   naming: (options) => naming(typeof options.model === "string" && options.model.trim() !== "" ? { model: options.model.trim() } : {}),
   show: (_options, context) => show({ dataFolder: context.home }),
+  dashboards: (_options, context) => dashboards({ dataFolder: context.home, trusted: context.trusted, change: (folder, change) => changeOwnSettings(folder, context.home, change) }),
   browser: (_options, context) => browser({ dataFolder: context.home }),
   github: () => github(),
   openrouter: (_options, context) => openrouter({ env: context.env }),
@@ -208,7 +210,7 @@ const BUILT_IN: Record<string, (options: Record<string, unknown>, context: Conte
 // default: Chrome is on most computers, and without one its tool says how
 // to get one.
 // `undo` comes after `permissions`, so a call that is refused is not recorded.
-const DEFAULT: Entry[] = ["files", "shell", "jobs", "permissions", "undo", "models", "ask", "subagents", "skills", "instructions", "web", "sync", "naming", "show", "browser", "github", "openrouter"]
+const DEFAULT: Entry[] = ["files", "shell", "jobs", "permissions", "undo", "models", "ask", "subagents", "skills", "instructions", "web", "sync", "naming", "show", "dashboards", "browser", "github", "openrouter"]
 
 // The permissions plugin as the settings describe it. A project's own mode
 // wins over the global one, and its rules come after the global ones.
@@ -449,6 +451,25 @@ function update(file: string, change: (settings: SettingsFile) => void | Promise
   })
   saving = saved.catch(() => {})
   return saved
+}
+
+// Changes a project's own settings file, `.evie/evie.json`, as `update`
+// changes any settings file: read again first, checked, and replaced in one
+// step, one change at a time. It is for a part of evie that keeps something
+// of the project's there, as the dashboard tool keeps its tabs. Refused,
+// saying why, for a project whose `.evie` folder evie keeps no files in,
+// and for a settings file that is a link, which evie does not write through.
+export async function changeOwnSettings(folder: string, home: string, change: (settings: SettingsFile) => void | Promise<void>): Promise<void> {
+  const evie = storageFolder(folder, home)
+  if (evie === undefined) throw new Error("This project's .evie folder is not one evie keeps files in (it is a link, or is inside evie's data folder), so its settings cannot be changed.")
+  const file = join(evie, "evie.json")
+  if ((await lstat(file).catch(() => undefined))?.isSymbolicLink()) throw new Error("This project's settings file, .evie/evie.json, is a link, which evie does not write through.")
+  // The folder is made only once the change has gone through, so that one
+  // that is refused leaves nothing behind.
+  await update(file, async (settings) => {
+    await change(settings)
+    await mkdir(evie, { recursive: true })
+  })
 }
 
 // Adds a project folder to one of the two lists, and takes it off the other.

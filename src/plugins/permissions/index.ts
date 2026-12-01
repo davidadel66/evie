@@ -174,7 +174,7 @@ export function permissions(options: PermissionsOptions = {}): Plugin {
         // at. Nor is there for the home folder or the root itself.
         const standing = judged.some(({ effect, standing }) => effect === "ask" && standing)
         const broad = asking.some((act) => act.noAlways)
-        const everyTime = standing || broad
+        const everyTime = standing || broad || asking.some((act) => act.oneOff)
         const notes = [
           ...(standing ? ["This is an agent or a skill of yours. It applies in every project from now on, so it is asked about each time."] : []),
           ...(broad ? ["This is asked about each time: an answer for the home folder or / would cover nearly everything."] : []),
