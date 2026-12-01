@@ -310,7 +310,7 @@ export function effectFor(act: Act, rules: readonly Rule[], mode: Mode, folder: 
     // A rule that denies a command is held against its plain form too, so
     // `git -C . push` does not get past a rule for `git push`.
     const plain = plainOf(act.target)
-    if (denies.some((rule) => rule.action === "shell" && rule.match !== undefined && commandMatches(rule.match, plain, rule.exact))) return "deny"
+    if (denies.some((rule) => rule.action === "shell" && rule.match !== undefined && plain.some((form) => commandMatches(rule.match!, form, rule.exact)))) return "deny"
     // A rule that denies reading or changing a file also stops a command
     // that names that file, so `cat .env` does not get past a rule for `.env`.
     const fileRules = denies.filter((rule) => (rule.action === "read" || rule.action === "edit") && rule.match !== undefined)

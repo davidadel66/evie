@@ -1226,8 +1226,9 @@ test("a heredoc that is waiting for its text when the reading becomes unsure kee
   // quote runs on to the fourth line, and the heredoc's text would be taken from after that.
   const command = "cat <<EOF; echo $'a\\'b'\ndata\nEOF\n: \\'\ngit push origin main"
   expect(partsOf(command)).toEqual(["cat <<EOF", "echo $'a\\'b'", "data", "EOF", ": \\'", "git push origin main"])
-  // The same when it is a `#` that cannot be told for a comment.
-  expect(partsOf("cat <<EOF; (true)#'\ndata\nEOF\ngit push origin main")).toEqual(["cat <<EOF", "(true)#'", "data", "EOF", "git push origin main"])
+  // The same when it is a `#` that cannot be told for a comment. What comes after each bracket of
+  // such a line is a part too.
+  expect(partsOf("cat <<EOF; (true)#'\ndata\nEOF\ngit push origin main")).toEqual(["cat <<EOF", "(true)#'", "true", "#'", "data", "EOF", "git push origin main"])
 
   const { attempt, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
   expect(await attempt(shell(command))).toStartWith("Not allowed: one of the owner's rules denies this.")
@@ -1462,16 +1463,37 @@ test("a rule that denies holds for a command after something the shell may make 
     // And a function's commands are run when it is.
     "f() { git push origin main; }; f",
     "f () { git push origin main; }; f",
+    // `$1` is one digit, a pattern may have a space before its `)`, and the end of a `$(…)` or of
+    // backticks that hold more than one command is where the part with the push in it starts.
+    "$1git push origin main",
+    "case x in x ) git push origin main;; esac",
+    "$(true; true) git push origin main",
+    "`true; true` git push origin main",
+    '<<"" git push origin main',
   ]) {
     expect(`${command} => ${await attempt(shell(command))}`).toStartWith(`${command} => Not allowed: one of the owner's rules denies this.`)
   }
   expect(ran).toEqual([])
 
   // Other commands written these ways are not denied.
-  for (const command of ["$EDITOR notes.md", "$(which git) status", "case $1 in start) git status;; *) git fetch origin;; esac", "f() { git status; }; f", "echo \"$(git status)\" $@"]) {
+  for (const command of [
+    "$EDITOR notes.md",
+    "$(which git) status",
+    "case $1 in start) git status;; *) git fetch origin;; esac",
+    "f() { git status; }; f",
+    "echo \"$(git status)\" $@",
+    "echo $(date) git push origin main",
+    "echo $((1 + 2)) git push origin main",
+    "echo 'a) git push origin main'",
+  ]) {
     expect(`${command} => ${await attempt(shell(command))}`).toBe(`${command} => done`)
   }
   expect(asked).toEqual([])
+
+  // A list item set by itself is no command, and is asked about as before.
+  const manual = await start()
+  expect(await manual.attempt(shell("count[0]=1"), NO)).toStartWith("The owner said no to this.")
+  expect(manual.asked).toHaveLength(1)
 
   // Only a rule that denies is held against this. Whether a command only looks is told as before:
   // the `ls)` that ends what is in brackets is no pattern of a `case`.

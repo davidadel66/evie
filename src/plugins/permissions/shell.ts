@@ -205,9 +205,13 @@ function commentEnd(source: string, at: number, inBackticks: boolean, inSubstitu
 // The text of a heredoc is left out, but for one `keep` says to keep (see
 // `withoutHeredocs`).
 export function partsOf(command: string, keep?: (line: string) => boolean): string[] {
-  const { text, inner, putBack } = setQuotesAside(withoutHeredocs(command, keep))
+  const { text, inner, sure, putBack } = setQuotesAside(withoutHeredocs(command, keep))
   const pieces = [text, ...inner].flatMap((piece) => piece.split(ENDS_COMMAND)).flatMap((piece) => [piece, ...(AFTER_BOTH_TO_FILE.exec(piece)?.slice(1) ?? [])])
-  const parts = pieces.map((piece) => putBack(piece.trim())).filter((piece) => piece !== "")
+  // Where the command could not be read for sure, where a `$(…)` or
+  // backticks end in it is not sure either, so what comes after each
+  // bracket and backtick is judged as a command too.
+  const all = sure ? pieces : pieces.flatMap((piece) => [piece, ...piece.split(/[()`]/).slice(1)])
+  const parts = all.map((piece) => putBack(piece.trim())).filter((piece) => piece !== "")
   return parts.length > 0 ? parts : [command.trim()]
 }
 
@@ -245,16 +249,17 @@ const LOOKED_PAST = ["then", "do", "else", "elif", "if", "while", "until", "!", 
 // where `time` is a program, `time -o` writes a file. Each is listed with
 // the one option of its own that is known to do nothing of the kind.
 const OPTIONS_DO_MORE: Record<string, string | undefined> = { env: "-i", time: "-p" }
-// `NAME=value`, and for a list `NAME[2]=value` and `NAME+=value`.
-const isAssignment = (word: string) => /^\w+(\[[^\]]*\])?\+?=/.test(word)
+const isAssignment = (word: string) => /^\w+=/.test(word)
+// The same for a list, in bash: `NAME[2]=value` and `NAME+=value`.
+const SETS_LIST = /^\w+(\[[^\]]*\])?\+?=/
 // A redirect, such as `2>&1`, `>out` and `<<EOF`; and one that is only the
 // sign, as `>` and `2>>` are, and has what it points to as the next word.
 const REDIRECT = /^(\d*[<>]|&>)/
 const REDIRECT_ALONE = /^(\d*(<<<|<<-?|<>|>>|>\||[<>]&?)|&>>?)$/
-// What the shell fills in as the command runs: `$name`, `$1`, `$@` and its
-// kin, `${…}`, `$(…)` and backticks. With nothing in it, it is no word at
-// all, and what is written after it is the command.
-const FILLED_IN = /^(?:\$\w+|\$[@*#?!$-]|\$\{[^{}]*\}|\$\([^()]*\)|`[^`]*`)+/
+// What the shell fills in as the command runs: `$name`, `$1` (one digit),
+// `$@` and its kin, `${…}`, `$(…)` and backticks. With nothing in it, it is
+// no word at all, and what is written after it is the command.
+const FILLED_IN = /^(?:\$[A-Za-z_]\w*|\$\d|\$[@*#?!$-]|\$\{[^{}]*\}|\$\([^()]*\)|`[^`]*`)+/
 // The pattern of a `case` with its `)`, as `x)`, `(x)` and `*)`, after which
 // its commands come; and the name of a function with its `()`, before its.
 const CASE_PATTERN = /^\(?[^()]*\)$/
@@ -280,7 +285,7 @@ export function plainWords(part: string, behind = false): { words: string[]; alt
   let words = part.replace(/^[({\s]+/, "").split(/\s+/).filter((word) => word !== "")
   let altered = false
   while (words.length > 0) {
-    if (isAssignment(words[0]!)) {
+    if (isAssignment(words[0]!) || (behind && SETS_LIST.test(words[0]!))) {
       altered = true
       words = words.slice(1)
     } else if (REDIRECT.test(words[0]!)) {
@@ -330,18 +335,32 @@ export function plainWords(part: string, behind = false): { words: string[]; alt
 // shell hands it to the program, with its quotes and backslashes taken off:
 // `2>&1 g''it "push" origin` is `git push origin`. A rule that denies a
 // command is held against this as well as against the command as written.
-export function plainOf(part: string): string {
+//
+// There can be a second such line. A part may have been cut out of the
+// middle of a `$(…)` or of backticks, or hold the pattern of a `case`: what
+// comes after the last `)` or backtick left in it may then be a command of
+// its own, as `git push` is in `` true` git push `` and in `x ) git push`.
+export function plainOf(part: string): string[] {
   const { text, unquote } = setQuotesAside(part)
-  // What is run inside the command is written here as `$@`, the innermost
-  // first: one word whatever it holds, and no part of a name beside it.
+  // What is run inside the command, and sums, are written here as `$@`, the
+  // innermost first: one word whatever it holds, and no part of a name beside it.
   let flat = text
   for (let before = ""; before !== flat; ) {
     before = flat
-    flat = flat.replace(/\$\([^()]*\)|`[^`]*`/g, () => "$@")
+    flat = flat.replace(/\$\(\([^()]*\)\)|\$\([^()]*\)|`[^`]*`/g, () => "$@")
   }
-  // A space inside a quoted word is kept from parting it while the words are gone through.
-  const handed = flat.split(/\s+/).map((word) => unquote(word).replace(/["'\\]/g, "").replace(/\s/g, "\u0001"))
-  return plainWords(handed.join(" "), true).words.join(" ").replaceAll("\u0001", " ")
+  const plain = (piece: string) => {
+    const handed = piece.split(/\s+/).map((word) => {
+      const bare = unquote(word).replace(/["'\\]/g, "")
+      // A redirect whose target was only quotes, as in `<<""`, still has its
+      // target with it; and a space inside a quoted word is kept from parting it.
+      return (REDIRECT_ALONE.test(bare) && bare !== word ? `${bare}\u0001` : bare).replace(/\s/g, "\u0001")
+    })
+    return plainWords(handed.join(" "), true).words.join(" ").replaceAll("\u0001", " ")
+  }
+  const after = [...flat.matchAll(/(?<!\\)[)`]/g)].at(-1)
+  const rest = after === undefined ? "" : flat.slice(after.index + 1)
+  return rest.trim() === "" ? [plain(flat)] : [plain(flat), plain(rest)]
 }
 
 // Tools whose first argument says what they do, so a rule names both words.
