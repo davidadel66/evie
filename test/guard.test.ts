@@ -17,7 +17,7 @@ afterEach(async () => {
 const standIns: Plugin = {
   name: "stand-in-tools",
   setup(host) {
-    for (const name of ["shell", "read", "write", "edit", "patch", "grep", "glob"]) {
+    for (const name of ["shell", "read", "write", "edit", "patch", "grep", "glob", "dashboard"]) {
       host.tools.add({ name, description: `A stand-in for ${name}.`, inputSchema: { type: "object" }, run: async () => "reached the tool" })
     }
   },
@@ -131,6 +131,20 @@ test("the guard blocks each clearly destructive command, and the tool is not rea
     expect(result).not.toContain("reached the tool")
   }
 }, 30_000)
+
+// evie runs that command later by itself, when the owner opens the tab, with no check then.
+test("the command a dashboard gives to start its app is held to what a command is held to, and an ordinary one is let through", async () => {
+  const { call } = await project()
+  const starting = (start: string) => call("dashboard", { name: "Kitchen", url: "http://127.0.0.1:5173", start })
+
+  for (const [command, about] of [blocked.find(([command]) => command.startsWith("curl"))!, blocked.find(([command]) => command === "git reset --hard")!, blocked[0]!]) {
+    const result = await starting(command)
+    expect(`${command} => ${result}`).toStartWith(`${command} => Blocked by the guard:`)
+    expect(`${command} => ${result}`).toContain(about)
+  }
+  expect(await starting("bun run dev")).toBe("reached the tool")
+  expect(await call("dashboard", { name: "Health", path: ".evie/dashboards/health/index.html" })).toBe("reached the tool")
+})
 
 test("ordinary commands run as before", async () => {
   const { shell } = await project()
