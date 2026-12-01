@@ -276,6 +276,22 @@ test("a heredoc that is waiting for its text when the reading becomes unsure hid
   expect(await shell(command)).toBe("reached the tool")
 })
 
+test("a << inside the square brackets of a word hides nothing after it from the guard", async () => {
+  const { shell } = await project()
+
+  // bash sets the fifth of a list and runs the next line: given to /bin/sh with an echo in its place.
+  for (const hidden of ["sudo ls", "git reset --hard", "cat ~/.ssh/id_rsa"]) {
+    for (const start of ["a[1<<2]=x", "a[1 << 2]=x", "declare -a made; made[1<<2]=x"]) {
+      const command = `${start}\n${hidden}`
+      expect(`${command} => ${await shell(command)}`).toStartWith(`${command} => Blocked by the guard:`)
+    }
+  }
+  // Square brackets that have closed leave a later heredoc one, whose text is data.
+  for (const command of ["ls file[0-9].txt && cat > notes.md <<EOF\nsudo is never needed\nEOF", "[ -f notes.md ] || cat > notes.md <<EOF\nsudo is never needed\nEOF"]) {
+    expect(`${command} => ${await shell(command)}`).toBe(`${command} => reached the tool`)
+  }
+})
+
 test("a blocked command says why, and that the owner can run it themselves", async () => {
   const { shell } = await project()
 

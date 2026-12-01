@@ -1238,6 +1238,25 @@ test("a heredoc that is waiting for its text when the reading becomes unsure kee
   expect(partsOf("cat <<EOF # it's the notes\ngit push origin main\nEOF\nls")).toEqual(["cat <<EOF # it's the notes", "ls"])
 })
 
+test("a << inside the square brackets of a word starts no heredoc, so nothing after it is hidden", async () => {
+  // In bash the brackets hold sums, where `<<` moves bits, and the next line is run: each was given
+  // to /bin/sh with the push made an echo.
+  expect(partsOf("a[1<<2]=x\ngit push origin main")).toEqual(["a[1<<2]=x", "git push origin main"])
+  expect(partsOf("a[1 << 2]=x b[2<<1]=y\ngit push origin main")).toEqual(["a[1 << 2]=x b[2<<1]=y", "git push origin main"])
+
+  const { attempt, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+  for (const command of ["a[1<<2]=x\ngit push origin main", "a[1 << 2]=x\ngit push origin main", "declare -a made; made[1<<2]=x\ngit push origin main", "x=1; a[x<<2]=y\ngit push origin main\n2]=y"]) {
+    expect(`${JSON.stringify(command)} => ${await attempt(shell(command))}`).toStartWith(`${JSON.stringify(command)} => Not allowed: one of the owner's rules denies this.`)
+  }
+  expect(ran).toEqual([])
+
+  // Square brackets that have closed, and ones a word starts with, leave a later heredoc one.
+  expect(partsOf("ls file[0-9].txt *.[ch] && cat <<EOF\ngit push origin main\nEOF\nls")).toEqual(["ls file[0-9].txt *.[ch]", "cat <<EOF", "ls"])
+  expect(partsOf("[ -f notes.md ] && cat <<EOF\ngit push origin main\nEOF\nls")).toEqual(["[ -f notes.md ]", "cat <<EOF", "ls"])
+  expect(partsOf("if [[ $name == v[0-9]* ]]; then cat <<EOF\ngit push origin main\nEOF\nfi")).toEqual(["if [[ $name == v[0-9]* ]]", "then cat <<EOF", "fi"])
+  expect(partsOf("echo \"${list[0]}\" ${list[@]} $list[1] && cat <<EOF\ngit push origin main\nEOF\nls")).toEqual(['echo "${list[0]}" ${list[@]} $list[1]', "cat <<EOF", "ls"])
+})
+
 test("a # in everyday commands is read as before: a comment after a blank, and part of the word anywhere else", async () => {
   expect(partsOf("ls -la # list everything")).toEqual(["ls -la # list everything"])
   expect(partsOf("ls -la # it's all here\npwd # that's it")).toEqual(["ls -la # it's all here", "pwd # that's it"])

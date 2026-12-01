@@ -536,11 +536,12 @@ function heredocEnd(text: string, start: number): { word: string; end: number } 
 // Only what the shell reads as a heredoc is one. Everything after a `<<`
 // taken for one by mistake would be hidden as its text, so a `<<` counts
 // only where a command can stand: not in sums (`$((1<<2))`, `((…))`,
-// `$[…]`), where it moves bits, and not in `${…}`, where it is part of a
-// value. A heredoc started inside `$(…)` or backticks that end before the
-// line does has no text. And once something is met that shells read in
-// different ways, such as a `$'…'` they end at different places, nothing
-// after it is taken for a heredoc, nor is one that was waiting for its text.
+// `$[…]`, and the square brackets of a word such as `list[1<<2]=x`), where
+// it moves bits, and not in `${…}`, where it is part of a value. A heredoc
+// started inside `$(…)` or backticks that end before the line does has no
+// text. And once something is met that shells read in different ways, such
+// as a `$'…'` they end at different places, nothing after it is taken for a
+// heredoc, nor is one that was waiting for its text.
 //
 // `keep` is given each line that starts heredocs, and keeps their text when
 // it says so, as the guard does for a heredoc a shell reads as commands.
@@ -551,8 +552,9 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
   const waiting: { word: string; tabs: boolean; depth: number }[] = []
   // What is open where the text has got to. Quotes; `$(`, with `<(` and
   // `>(`, and backticks, inside which a command can stand; and what a `<<`
-  // is no heredoc inside, each by what ends it: `}` for `${`, `]` for `$[`,
-  // `))` for `$((` and `((`, and `)` or `]` for a bracket inside one of those.
+  // is no heredoc inside, each by what ends it: `}` for `${`, `]` for `$[`
+  // and for a `[` inside a word, `))` for `$((` and `((`, and `)` or `]` for
+  // a bracket inside one of those.
   const open: ("'" | '"' | "$(" | "`" | "}" | "]" | "))" | ")")[] = []
   // A heredoc started inside something that has now ended has no text to come.
   const ended = () => {
@@ -636,7 +638,9 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
       at += 1
       word = "start"
       continue
-    } else if ((char === "(" && (inside === "))" || inside === ")")) || (char === "[" && inside === "]")) {
+    } else if ((char === "(" && (inside === "))" || inside === ")")) || (char === "[" && (inside === "]" || (standing && was === "inside")))) {
+      // A bracket inside sums; or a `[` inside a word, as in `list[1<<2]=x`,
+      // where bash reads sums up to the `]`, spaces and all.
       open.push(char === "(" ? ")" : "]")
     } else if (char === "#" && was !== "inside" && inside !== "}") {
       // A comment, in which a `<<` starts no heredoc and a quote is no
