@@ -313,8 +313,10 @@ const READ_ONLY: Record<string, RegExp | undefined> = {
 // they can also delete.
 export function isReadOnly(part: string): boolean {
   const { text, unquote } = setQuotesAside(part)
-  // Sending output nowhere, or errors to where the output goes, writes no file.
-  const bare = text.replace(/\d*>&\d+/g, " ").replace(/(\d*|&)>\s*\/dev\/null(?=\s|$)/g, " ")
+  // Sending output nowhere, or errors to where the output goes, writes no
+  // file. The number must be all there is: `>&2out` sends both to a file
+  // named `2out`.
+  const bare = text.replace(/\d*>&\d+(?=[\s)}]|$)/g, " ").replace(/(\d*|&)>\s*\/dev\/null(?=\s|$)/g, " ")
   if (/[<>]|\$\(|`/.test(bare)) return false
   const { words, altered, byPath } = plainWords(bare)
   // Nothing but `NAME=value`: a variable is set and no command is run.

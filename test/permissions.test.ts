@@ -1307,6 +1307,20 @@ test("an & ends a command whatever is written beside it, unless it is part of a 
   expect(partsOf("echo 'a >& b' \"c &> d\" && ls")).toEqual(["echo 'a >& b' \"c &> d\"", "ls"])
 })
 
+test("sending output to where errors go writes no file, but `>&` and a name that only starts with a number does", async () => {
+  const { attempt, ran } = await start({ mode: "read-only" })
+
+  // bash writes the files `2out` and `1.txt` for these: the first was given to /bin/sh, and made the file.
+  for (const command of ["echo hi >&2out", "sort names.txt >&1.txt", "cat notes.md >&2x 2>&1"]) {
+    expect(`${command} => ${await attempt(shell(command))}`).toStartWith(`${command} => Not allowed`)
+  }
+  expect(ran).toEqual([])
+
+  const looks = ["ls 2>&1", "ls >&2", "ls -la src 2>&1 | head -5", "(cd src && ls 2>&1)", "ls 2>&1 >/dev/null"]
+  for (const command of looks) expect(`${command} => ${await attempt(shell(command))}`).toBe(`${command} => done`)
+  expect(ran).toHaveLength(looks.length)
+})
+
 test("a # in everyday commands is read as before: a comment after a blank, and part of the word anywhere else", async () => {
   expect(partsOf("ls -la # list everything")).toEqual(["ls -la # list everything"])
   expect(partsOf("ls -la # it's all here\npwd # that's it")).toEqual(["ls -la # it's all here", "pwd # that's it"])
