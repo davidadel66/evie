@@ -1347,6 +1347,24 @@ test("where a command cannot be read for sure, no quote in its parts is trusted:
   expect(auto.asked).toHaveLength(1)
 })
 
+test("a quote inside sums is read as a quote by one shell and as part of the sum by another, so no quote after it is trusted", async () => {
+  const { attempt, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+
+  // To bash 3.2 the quote runs on to the last line. To dash it is a mistake in the sum, which stops only
+  // the command the sum is in: that one is sent to the background here, so the push after it is run.
+  // The first two were given to dash with the push made an echo, and it ran.
+  for (const command of ["echo $(( 1 ' )) & true ; git push origin main\n'", 'echo $(( 1 " )) & true ; git push origin main\n"', "echo $(( (1 + 1) ' )) & true ; git push origin main\n'", "(( 1 ' )) & true ; git push origin main\n'"]) {
+    expect(`${JSON.stringify(command)} => ${await attempt(shell(command))}`).toStartWith(`${JSON.stringify(command)} => Not allowed: one of the owner's rules denies this.`)
+  }
+  expect(ran).toEqual([])
+
+  // Sums without a quote, and quotes beside them, are read as before.
+  expect(partsOf("echo $((1 + 2)) 'a; b' $(( (3 + 4) * 2 )) \"c; d\" && ls")).toEqual(["echo $((1 + 2)) 'a; b' $(( (3 + 4) * 2 )) \"c; d\"", "ls"])
+  expect(partsOf("(( count += 1 )) ; echo 'a; b'")).toEqual(["(( count += 1 ))", "echo 'a; b'"])
+  // A `$(…)` whose first command is in brackets is not sums, and a quote in it is a quote.
+  expect(partsOf("echo $( (echo 'a; b') ) && ls")).toEqual(["echo $( (echo 'a; b') )", "ls", "(echo 'a; b')"])
+})
+
 test("a # in everyday commands is read as before: a comment after a blank, and part of the word anywhere else", async () => {
   expect(partsOf("ls -la # list everything")).toEqual(["ls -la # list everything"])
   expect(partsOf("ls -la # it's all here\npwd # that's it")).toEqual(["ls -la # it's all here", "pwd # that's it"])
