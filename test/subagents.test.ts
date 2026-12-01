@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { files, jobs, permissions, runTerminal, subagents, type Chunk, type EvieEvent, type Plugin, type Request } from "../src/index.ts"
+import { files, jobs, permissions, runTerminal, shell, subagents, type Chunk, type EvieEvent, type Plugin, type Request } from "../src/index.ts"
 import { say, startEvie, stored, type Run } from "./support/harness.ts"
 
 const cleanups: (() => Promise<void>)[] = []
@@ -274,6 +274,90 @@ test("a subagent can be stopped like any job, and one that fails says why", asyn
   await say(failed.run, "go")
   await turns(failed.run, 2)
   expect(notes(failed.run)[0]).toStartWith("Background job 1 (subagent: look into it) failed.\n\nIt failed: The model is not available.")
+})
+
+// On 2026-11-30 a subagent left a web server running in the background and
+// ended its turn. Stopping the subagent did not stop the server, so the stop
+// never finished and the subagent was shown as working for good.
+test("stopping a subagent stops the background commands it started, so the stop finishes", async () => {
+  const { run } = await start(
+    [{ calls: [hand("Serve the page.")] }, { text: "Started." }],
+    [{ calls: [{ name: "shell", input: { command: "sleep 30", background: true } }] }, { text: "A server is running." }],
+    [shell()],
+  )
+  await say(run, "go")
+  const child = childId(run)
+  const childTurnEnded = () => stored(run.events).some((event) => event.session === child && event.type === "turn_end")
+  while (!childTurnEnded()) await until(run, (event) => event.type === "turn_end")
+
+  await run.evie.send({ type: "run_command", session: run.session, name: "jobs", args: "stop 1" })
+  const stopped = (async () => {
+    while (notes(run).length < 1) await until(run, (event) => event.type === "note")
+  })()
+  const inTime = await Promise.race([stopped.then(() => true), Bun.sleep(5000).then(() => false)])
+
+  expect(inTime).toBe(true)
+  expect(notes(run)[0]).toStartWith("Background job 1 (subagent: look into it) was stopped by the owner.")
+  const jobsOfChild = run.events.flatMap((event) => (event.type === "job" && event.session === child ? [event.job.status] : []))
+  expect(jobsOfChild.at(-1)).toBe("stopped")
+  // The subagent is told, in case it is given more work later.
+  const toldChild = stored(run.events).flatMap((event) => (event.session === child && event.type === "note" ? [event.body.text] : []))
+  expect(toldChild).toEqual(["Background job 1 (sleep 30) was stopped because you were stopped. Start it again if it is still needed."])
+})
+
+test("a subagent stopped in the middle of a turn has its background commands stopped too", async () => {
+  const { run } = await start(
+    [{ calls: [hand("Serve the page.")] }, { text: "Started." }],
+    [{ calls: [{ name: "shell", input: { command: "sleep 30", background: true } }] }, { hang: true }],
+    [shell()],
+  )
+  await say(run, "go")
+  const jobOfChild = () => run.events.flatMap((event) => (event.type === "job" && event.session !== run.session ? [event.job.status] : []))
+  while (jobOfChild().length < 1) await until(run, (event) => event.type === "job")
+
+  await run.evie.send({ type: "run_command", session: run.session, name: "jobs", args: "stop 1" })
+  const stopped = (async () => {
+    while (notes(run).length < 1) await until(run, (event) => event.type === "note")
+  })()
+
+  expect(await Promise.race([stopped.then(() => true), Bun.sleep(5000).then(() => false)])).toBe(true)
+  expect(notes(run)[0]).toStartWith("Background job 1 (subagent: look into it) was stopped by the owner.")
+  expect(jobOfChild().at(-1)).toBe("stopped")
+})
+
+test("a subagent stopped twice is told once of each background command that was stopped", async () => {
+  const { run } = await start(
+    [{ calls: [hand("Serve the page.")] }, { text: "Started." }],
+    [{ calls: [{ name: "shell", input: { command: "sleep 30", background: true } }] }, { text: "A server is running." }],
+    [shell()],
+  )
+  await say(run, "go")
+  const child = childId(run)
+  while (!stored(run.events).some((event) => event.session === child && event.type === "turn_end")) await until(run, (event) => event.type === "turn_end")
+
+  // The second stop comes while the command is still on its way down.
+  await run.evie.send({ type: "run_command", session: run.session, name: "jobs", args: "stop 1" })
+  await run.evie.send({ type: "run_command", session: run.session, name: "jobs", args: "stop 1" })
+  while (notes(run).length < 1) await until(run, (event) => event.type === "note")
+
+  const toldChild = stored(run.events).flatMap((event) => (event.session === child && event.type === "note" ? [event.body.text] : []))
+  expect(toldChild).toEqual(["Background job 1 (sleep 30) was stopped because you were stopped. Start it again if it is still needed."])
+})
+
+test("when Evie closes, a subagent's background command is noted as stopped once, by the closing", async () => {
+  const { run } = await start(
+    [{ calls: [hand("Serve the page.")] }, { text: "Started." }],
+    [{ calls: [{ name: "shell", input: { command: "sleep 30", background: true } }] }, { text: "A server is running." }],
+    [shell()],
+  )
+  await say(run, "go")
+  const child = childId(run)
+  while (!stored(run.events).some((event) => event.session === child && event.type === "turn_end")) await until(run, (event) => event.type === "turn_end")
+
+  await run.evie.close()
+
+  const toldChild = stored(run.events).flatMap((event) => (event.session === child && event.type === "note" ? [event.body.text] : []))
+  expect(toldChild).toEqual(["Background job 1 (sleep 30) was stopped because evie was closed. Start it again if it is still needed."])
 })
 
 // ---- Sessions ----------------------------------------------------------------------------------------------
