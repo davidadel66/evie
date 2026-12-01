@@ -1418,6 +1418,22 @@ test("a rule that denies holds for a command written after a redirect or a list 
   expect(asked).toEqual([])
 })
 
+test("$$ is the shell's own number, and the second $ of it starts no ${…} or $(…)", async () => {
+  const { attempt, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+
+  // After `$$` the `{` is only a character, so the `#` after the blank starts a comment, and the quote
+  // in it is no quote: /bin/sh and dash both ran the second line, given it as an echo.
+  for (const command of ["echo $${ # '\ngit push origin main\necho '}", 'echo $${ # "\ngit push origin main\necho "}']) {
+    expect(`${JSON.stringify(command)} => ${await attempt(shell(command))}`).toStartWith(`${JSON.stringify(command)} => Not allowed: one of the owner's rules denies this.`)
+  }
+  expect(ran).toEqual([])
+
+  expect(partsOf("echo $${ # it's\ngit push")).toEqual(["echo $${ # it's", "git push"])
+  expect(partsOf("echo $$ 'a; b' && echo \"$$\" > pid.txt")).toEqual(["echo $$ 'a; b'", 'echo "$$" > pid.txt'])
+  // A third `$` does start one.
+  expect(partsOf("echo $$$(git push) $$${x:-'a; b'}")).toEqual(["echo $$$(git push) $$${x:-'a; b'}", "git push"])
+})
+
 test("a # in everyday commands is read as before: a comment after a blank, and part of the word anywhere else", async () => {
   expect(partsOf("ls -la # list everything")).toEqual(["ls -la # list everything"])
   expect(partsOf("ls -la # it's all here\npwd # that's it")).toEqual(["ls -la # it's all here", "pwd # that's it"])

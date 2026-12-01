@@ -67,6 +67,10 @@ function setQuotesAside(source: string): { text: string; inner: string[]; sure: 
         word = "start"
       } else found.push({ from: open[started]!.from, text: text.slice(open.splice(started)[0]!.from) })
       text += char
+    } else if (source.startsWith("$$", at)) {
+      // `$$` is the shell's own number, whatever comes after it: its second `$` starts nothing.
+      text += "$$"
+      at += 1
     } else if (source.startsWith("$(", at) || (inside?.kind !== '"' && (char === "<" || char === ">") && source[at + 1] === "(")) {
       text += source.slice(at, at + 2)
       open.push({ kind: "$(", from: text.length })
@@ -655,6 +659,11 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
         word = "start"
       } else open.length = started
       ended()
+    } else if (command.startsWith("$$", at)) {
+      // `$$` is the shell's own number, whatever comes after it: its second `$` starts nothing.
+      out += "$$"
+      at += 1
+      continue
     } else if (command.startsWith("$((", at)) {
       open.push("))")
       out += "$(("
