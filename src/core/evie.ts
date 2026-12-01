@@ -276,20 +276,24 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
     outputFolder: join(home, "tool-output"),
     emit,
     tell: (session, text, wake, kept) => {
-      const told = sessions.get(session)
-      told?.loop.tell(text, wake, kept)
-      // A job of a subagent's own that ends wakes it for a turn no one
-      // asked for. The session that started it follows that turn as a job,
-      // as it does the others, and so is told what the subagent reports.
-      // Nothing is followed when the note started no turn, as when Evie is closing.
-      if (!wake || told?.parent === undefined || !told.loop.busy()) return
-      const starter = sessions.get(told.parent)
-      for (const kind of starter?.host.jobKinds.list() ?? []) {
-        const work = kind.follow?.(session, { children: starter!.children })
-        if (work) jobs.start(told.parent, work)
-      }
+      sessions.get(session)?.loop.tell(text, wake, kept)
+      if (wake) followOwnTurn(session)
     },
   })
+  // A job of a subagent's own that ends wakes it for a turn no one asked
+  // for. The session that started it follows that turn as a job, as it does
+  // the others, and so is told what the subagent reports. Such a turn is not
+  // held to the limit on subagents working at once, which is for starting
+  // them, though it counts towards it while it runs.
+  function followOwnTurn(session: string) {
+    const woken = sessions.get(session)
+    // Nothing is followed when the note started no turn, as when Evie is closing.
+    if (woken?.parent === undefined || !woken.loop.busy()) return
+    const starter = sessions.get(woken.parent)
+    if (!starter) return
+    const work = starter.host.jobKinds.list().find((kind) => kind.follow)?.follow?.(session, { children: starter.children })
+    if (work) jobs.start(woken.parent, work)
+  }
   const dashboardApps = createDashboardRunner({ logFolder: join(home, "dashboard-logs"), ...options.liveDashboards })
 
   // Each session open in this process: its turn loop, its project and that

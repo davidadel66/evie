@@ -111,11 +111,13 @@ export function subagents(options: SubagentsOptions = {}): Plugin {
               const left =
                 running.length === 0
                   ? ""
-                  : `It left background work of its own running: ${running.map((job) => `job ${job.id} (${job.title})`).join(", ")}. When one ends it is woken, and you are ` +
-                    "told what it reports then. To have one stopped, tell it to with subagent_send.\n\n"
+                  : `It left background work of its own running: ${running.map((job) => `job ${job.id} (${job.title})`).join(", ")}. It is woken when one ends, and you are ` +
+                    "told if it then reports again. To stop what it left running, use job_stop with the id of this job.\n\n"
               if (ended === "completed") return `Its report:\n\n${reply || "(It ended without saying anything.)"}\n\n${left}${again}`
-              const why = ended === "cancelled" ? "It was stopped before it finished." : `It failed: ${(error ?? "no reason was given").replace(/\.$/, "")}.`
-              throw new Error(`${why}${reply ? ` The last thing it said:\n\n${reply}` : ""}\n\n${again}`)
+              // One that was stopped had what it left running stopped with it.
+              if (ended === "cancelled") throw new Error(`It was stopped before it finished.${reply ? ` The last thing it said:\n\n${reply}` : ""}\n\n${again}`)
+              const why = `It failed: ${(error ?? "no reason was given").replace(/\.$/, "")}.`
+              throw new Error(`${why}${reply ? ` The last thing it said:\n\n${reply}` : ""}\n\n${left}${again}`)
             }),
           stop: () => {
             entry.stopped = true
@@ -125,14 +127,14 @@ export function subagents(options: SubagentsOptions = {}): Plugin {
       }
       // A round is listed by what its subagent was started as, or, for one
       // started before Evie last restarted, by its name, from its task.
-      const follow = (child: string, context: ToolContext) =>
-        context.jobs.start(round(child, context.children, `subagent: ${started.get(child) ?? context.children.name(child) ?? child}`))
+      const titleOf = (child: string, children: Children) => `subagent: ${started.get(child) ?? children.name(child) ?? child}`
+      const follow = (child: string, context: ToolContext) => context.jobs.start(round(child, context.children, titleOf(child, context.children)))
       // A round an earlier run of Evie left, which the core has carried on.
       host.jobKinds.add({
         name: "subagent",
         resume: (job, { children }) => round(String(job.keep.child), children, job.title),
         // A turn the subagent began by itself is followed like any other round, unless one is being followed now.
-        follow: (child, { children }) => (following.has(child) ? undefined : round(child, children, `subagent: ${started.get(child) ?? children.name(child) ?? child}`)),
+        follow: (child, { children }) => (following.has(child) ? undefined : round(child, children, titleOf(child, children))),
       })
 
       host.on("before_request", async (request, context) => {

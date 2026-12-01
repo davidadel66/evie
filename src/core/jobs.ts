@@ -35,6 +35,8 @@ export type Jobs = {
   // The session's jobs, oldest first, the ended ones included.
   list(session: string): Job[]
   // Stops a running job. `by` says who asked, which decides who is told.
+  // Asked of a subagent's round that has ended, it stops the subagent and
+  // the jobs of its own it left running.
   stop(session: string, id: string, by: "owner" | "model"): Job | undefined
   // Stops every running job of a session, each with a note in the session
   // that says why and starts no turn. Used when a subagent is stopped: what
@@ -283,7 +285,14 @@ export function createJobs(options: {
 
     stop(session, id, by) {
       const running = (all.get(session) ?? []).find(({ job }) => job.id === id)
-      if (!running || running.job.status !== "running") return running && { ...running.job }
+      if (!running) return undefined
+      if (running.job.status !== "running") {
+        // A subagent's round that has ended can still be asked to stop: the
+        // subagent may have left jobs of its own running, and this is how
+        // the session that started it stops them.
+        if (running.job.subagent !== undefined) safely(() => running.work.stop())
+        return { ...running.job }
+      }
       running.stoppedBy = by
       safely(() => running.work.stop())
       return { ...running.job }

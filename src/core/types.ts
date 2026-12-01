@@ -349,6 +349,11 @@ export type JobKind = {
 
 // ---- Subagents ----------------------------------------------------------------
 
+// A subagent that has gone idle: its last reply, how its last turn ended,
+// and the background jobs of its own that are still running. One of those
+// ending wakes it for a turn no one asked for; see `JobKind.follow`.
+export type SubagentIdle = { reply: string; ended: "completed" | "error" | "cancelled"; error?: string; running: { id: string; title: string }[] }
+
 // How a tool starts and talks to subagents. A subagent is a child session:
 // a conversation of its own, with an empty start, running the same loop in
 // the same project. Each is known by the id of its session.
@@ -363,10 +368,8 @@ export type Children = {
   // its conversation, whether it is still working or has finished.
   send(child: string, text: string): Promise<void>
   // Settles when the subagent next goes idle: its turn has ended and no
-  // message is waiting for it. Gives its last reply, how its last turn
-  // ended, and the background jobs of its own that are still running. One
-  // of those ending wakes it for a turn no one asked for; see `JobKind.follow`.
-  whenIdle(child: string): Promise<{ reply: string; ended: "completed" | "error" | "cancelled"; error?: string; running: { id: string; title: string }[] }>
+  // message is waiting for it.
+  whenIdle(child: string): Promise<SubagentIdle>
   // Whether the subagent is working now.
   busy(child: string): boolean
   // Stops what the subagent is doing.
