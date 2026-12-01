@@ -29,8 +29,7 @@
 // `unquote` puts it back with the quotes taken off, as the shell would read
 // it, and takes off double quotes that hold a `$` too. A quote left open
 // stays, so the word cannot be read as a place.
-function setQuotesAside(command: string): { text: string; inner: string[]; putBack(text: string): string; unquote(text: string): string } {
-  const source = command.replace(/\\\n/g, " ")
+function setQuotesAside(source: string): { text: string; inner: string[]; putBack(text: string): string; unquote(text: string): string } {
   const quoted: string[] = []
   // What is open where the text has got to, and where in `text` it starts:
   // double quotes that are not set aside, backticks, `$(` and its kin, `${`,
@@ -51,8 +50,12 @@ function setQuotesAside(command: string): { text: string; inner: string[]; putBa
     const was: Word = word
     word = "inside"
     if (char === "\\") {
-      // A backslash takes the meaning from whatever follows it.
-      text += source.slice(at, at + 2)
+      // A backslash takes the meaning from whatever follows it. At the end
+      // of a line it joins the next line on with nothing between, so the
+      // text is where it was: inside a word still, if it was inside one.
+      // A comment is not reached here, so its line is never joined on.
+      if (source[at + 1] === "\n") word = was
+      else text += source.slice(at, at + 2)
       at += 1
     } else if (char === "`") {
       // A backtick ends the nearest one open, whatever was opened after it.

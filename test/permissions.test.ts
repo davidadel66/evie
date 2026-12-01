@@ -1189,6 +1189,38 @@ test("a # starts a comment only where the shell starts one, so the quote after a
   expect(readOnly.ran).toEqual([])
 })
 
+test("a backslash at the end of a line joins the next line on with no gap, but not onto a comment", async () => {
+  const { attempt, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+
+  // Each was given to /bin/sh and to dash with the push made an echo, and both ran it.
+  for (const command of [
+    // A comment ends with its line, whatever its last character is.
+    "ls # note \\\ngit push origin main",
+    "true # one \\\n# two \\\ngit push origin main",
+    // A word cut in two by a backslash and a new line is still that word.
+    "git pu\\\nsh origin main",
+    "gi\\\nt push origin main",
+    "git push\\\n origin main",
+    // And a `#` after such a join is inside the word, so the quote after it is a quote.
+    "echo a\\\n#'" + QUOTE_RUNS_ON,
+  ]) {
+    expect(`${JSON.stringify(command)} => ${await attempt(shell(command))}`).toStartWith(`${JSON.stringify(command)} => Not allowed: one of the owner's rules denies this.`)
+  }
+  expect(ran).toEqual([])
+
+  expect(partsOf("ls # note \\\ngit push")).toEqual(["ls # note \\", "git push"])
+  expect(partsOf("ec\\\nho hi")).toEqual(["echo hi"])
+  expect(partsOf("bun test \\\n  --timeout 20000 \\\n  test/a.test.ts && ls")).toEqual(["bun test   --timeout 20000   test/a.test.ts", "ls"])
+  expect(partsOf("git commit \\\n  -m 'a; b' \\\n  -m \"c \\\n d\"")).toEqual(["git commit   -m 'a; b'   -m \"c \\\n d\""])
+  // In single quotes a backslash and a new line are only themselves.
+  expect(partsOf("echo 'a \\\n b' && ls")).toEqual(["echo 'a \\\n b'", "ls"])
+
+  const readOnly = await start({ mode: "read-only" })
+  expect(await readOnly.attempt(shell("ls # note \\\ntouch made"))).toStartWith("Not allowed")
+  for (const command of ["ls -la \\\n  src", "ls # a note \\\npwd", "grep -rn TODO \\\n  src \\\n  | head -5"]) expect(await readOnly.attempt(shell(command))).toBe("done")
+  expect(readOnly.ran).toHaveLength(3)
+})
+
 test("a # in everyday commands is read as before: a comment after a blank, and part of the word anywhere else", async () => {
   expect(partsOf("ls -la # list everything")).toEqual(["ls -la # list everything"])
   expect(partsOf("ls -la # it's all here\npwd # that's it")).toEqual(["ls -la # it's all here", "pwd # that's it"])
