@@ -406,13 +406,12 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
       },
       async whenIdle(id) {
         const { loop } = child(id)
-        // A subagent has nothing left to do when its turns have ended and
-        // so have any background jobs of its own, whose ending wakes it for
-        // another turn.
-        do {
-          await loop.idle()
-          await jobs.whenEnded(id)
-        } while (loop.busy())
+        // A subagent is idle when its turn has ended, whether or not
+        // background jobs of its own are still running, so that what it
+        // reports can be passed on then, as in OpenCode. Waiting for its
+        // jobs too kept one that had left a server running from ever reporting.
+        do await loop.idle()
+        while (loop.busy())
         // Its report is what it said in full in its last turn, not something from an earlier round.
         const events = log.events(id)
         const lastTurn = events.slice(events.findLastIndex((event) => event.type === "turn_start"))
@@ -422,14 +421,28 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
           reply: said?.type === "assistant_message" ? said.body.text : "",
           ended: ended?.type === "turn_end" ? ended.body.reason : "error",
           ...(ended?.type === "turn_end" && ended.body.error !== undefined && { error: ended.body.error }),
+          // One it has stopped itself is on its way down, and is not left running.
+          running: jobs.outstanding(id).map((job) => ({ id: job.id, title: job.title })),
         }
+      },
+      async whenWoken(id) {
+        const { loop } = child(id)
+        // A job that ends by itself wakes the subagent as it ends, so one
+        // that is idle with none left running was not woken by them: they
+        // were stopped. Looked at again after each thing that happens,
+        // since the loop can be stirred without a turn starting.
+        while (!loop.busy()) {
+          if (jobs.outstanding(id).length === 0) return false
+          await Promise.race([loop.woken(), jobs.whenEnded(id)])
+        }
+        return true
       },
       busy: (id) => sessions.get(id)?.loop.busy() ?? false,
       // Stopping is stopping: messages it had not yet read are dropped, so
       // that it does not carry on with them by itself, and the background
-      // jobs it started are stopped with it. Left running, one that never
-      // ends, such as a server, would keep the stop from ever finishing,
-      // since a subagent has not finished while a job of its own runs.
+      // jobs it started are stopped with it. Left running, one would wake
+      // it for another turn when it ended, and one that never ends, such
+      // as a server, would keep its work from ever being over.
       stop: (id) => {
         const { loop } = child(id)
         inbox.take(id)
