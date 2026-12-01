@@ -216,6 +216,51 @@ test("a heredoc's text is still data to the guard beside sums, braces, backticks
   }
 }, 30_000)
 
+test("a # that the shell does not start a comment with hides nothing after it from the guard, nor does one that it does", async () => {
+  const made = await toolProject([standIns, guard()])
+  stop = made.run.stop
+  // A session with no project runs its commands in the home folder.
+  const general = await made.run.evie.send({ type: "open_session" })
+
+  // Each was given to /bin/sh and to dash with the last command made an echo, and both ran it.
+  for (const hidden of ["sudo ls", "git reset --hard", "cat ~/.ssh/id_rsa"]) {
+    for (const command of [
+      // The quote after a `#` inside a word runs on, so the `<<` in it starts no heredoc.
+      `echo \\ #'\n<<EOF\n' ; ${hidden}`,
+      `echo \\;#'\n<<EOF\n' ; ${hidden}`,
+      `echo $(true)#'\n<<EOF\n' ; ${hidden}`,
+      `echo a\r#'\n<<EOF\n' ; ${hidden}`,
+      // After a `)` or a `;` the `#` starts a comment, so the `<<` in it starts no heredoc.
+      `(true)# <<EOF\n${hidden}`,
+      `true;# <<EOF\n${hidden}`,
+      // Inside a word it does not, so the heredoc is one, and what follows its end line is run.
+      `cat \\ # <<EOF\nsome text\nEOF\n${hidden}`,
+    ]) {
+      expect(`${JSON.stringify(command)} => ${await made.call("shell", { command })}`).toStartWith(`${JSON.stringify(command)} => Blocked by the guard:`)
+    }
+  }
+  // A private folder named from the home folder, in text that only looks quoted.
+  for (const command of [
+    "echo \\ #'\ntrue\necho ' ; cat .ssh/id_rsa ; echo ''",
+    "echo $(true)#'\ntrue\necho ' ; cat .ssh/id_rsa ; echo ''",
+    "echo `true #` '\ntrue\n' ; cat .aws/credentials ; echo ''",
+    "echo ${x:- #'}\ntrue\n'} ; cat .ssh/id_rsa ; echo '\n'",
+  ]) {
+    expect(`${JSON.stringify(command)} => ${await made.call("shell", { command }, general.session)}`).toStartWith(`${JSON.stringify(command)} => Blocked by the guard:`)
+  }
+  // A comment, and a `#` in a word, are no reason to refuse a command.
+  for (const command of [
+    "ls -la # never sudo here",
+    "echo issue#12 # don't reset --hard",
+    "cat > notes.md <<EOF # it's the notes\nsudo is never needed\nEOF",
+    "cat > run.sh <<'EOF'\n#!/bin/sh\n# don't run sudo\nEOF\nchmod +x run.sh # it's ready",
+  ]) {
+    for (const session of [made.run.session, general.session]) {
+      expect(`${command} => ${await made.call("shell", { command }, session)}`).toBe(`${command} => reached the tool`)
+    }
+  }
+}, 60_000)
+
 test("a blocked command says why, and that the owner can run it themselves", async () => {
   const { shell } = await project()
 

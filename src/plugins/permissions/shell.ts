@@ -15,6 +15,12 @@
 // strings is then never taken for quoted: `echo "$a"; rm x; echo "b"` is
 // three commands.
 //
+// A comment starts at a `#` only where a word can start (see `Word`), and
+// never inside `${…}`. Where that cannot be told, or shells do not agree,
+// the `#` is left as text and no quote after it is taken for one: the rest
+// is then cut at every `;` and judged, so nothing is hidden by either
+// reading. The same is done after a `$'…'` that shells end at different places.
+//
 // `inner` is what is run inside each `$(…)`, `<(…)`, `>(…)` and pair of
 // backticks, however deep one is inside another, in the order they start,
 // as it is in `text`. What is inside `$((…))` is sums, not commands, though
@@ -27,18 +33,23 @@ function setQuotesAside(command: string): { text: string; inner: string[]; putBa
   const source = command.replace(/\\\n/g, " ")
   const quoted: string[] = []
   // What is open where the text has got to, and where in `text` it starts:
-  // double quotes that are not set aside, backticks, `$(` and its kin, and a
-  // bracket of any other kind. `sums` marks a `$(` found to be a `$((…))`.
-  const open: { kind: '"' | "`" | "$(" | "("; from: number; sums?: boolean }[] = []
+  // double quotes that are not set aside, backticks, `$(` and its kin, `${`,
+  // and a bracket of any other kind. `sums` marks a `$(` found to be a
+  // `$((…))`, and `summing` a bracket that may be the inner one of a
+  // `$((…))` or `((…))`, or is inside one.
+  const open: { kind: '"' | "`" | "$(" | "(" | "{"; from: number; sums?: boolean; summing?: boolean }[] = []
   const found: { from: number; text: string }[] = []
   let text = ""
-  // Where the last `$` that stands by itself is, and whether a `$'…'` has
+  // Where the last `$` that stands by itself is, and whether something has
   // been met that shells read differently (see below).
   let dollar = -1
   let unsure = false
+  let word: Word = "start"
   for (let at = 0; at < source.length; at += 1) {
     const char = source[at]!
     const inside = open.at(-1)
+    const was: Word = word
+    word = "inside"
     if (char === "\\") {
       // A backslash takes the meaning from whatever follows it.
       text += source.slice(at, at + 2)
@@ -46,12 +57,21 @@ function setQuotesAside(command: string): { text: string; inner: string[]; putBa
     } else if (char === "`") {
       // A backtick ends the nearest one open, whatever was opened after it.
       const started = open.findLastIndex((each) => each.kind === "`")
-      if (started === -1) open.push({ kind: "`", from: text.length + 1 })
-      else found.push({ from: open[started]!.from, text: text.slice(open.splice(started)[0]!.from) })
+      if (started === -1) {
+        open.push({ kind: "`", from: text.length + 1 })
+        word = "start"
+      } else found.push({ from: open[started]!.from, text: text.slice(open.splice(started)[0]!.from) })
       text += char
     } else if (source.startsWith("$(", at) || (inside?.kind !== '"' && (char === "<" || char === ">") && source[at + 1] === "(")) {
       text += source.slice(at, at + 2)
       open.push({ kind: "$(", from: text.length })
+      at += 1
+      word = "start"
+    } else if (source.startsWith("${", at)) {
+      // What is inside `${…}` is a value, in double quotes or out of them:
+      // no command stands there, and a `#` there starts no comment.
+      text += "${"
+      open.push({ kind: "{", from: text.length })
       at += 1
     } else if (inside?.kind === '"') {
       // Inside double quotes only the three above mean anything.
@@ -76,9 +96,15 @@ function setQuotesAside(command: string): { text: string; inner: string[]; putBa
         if (char === '"' && !unsure && source.includes('"', at + 1)) open.push({ kind: '"', from: text.length + 1 })
         text += char
       }
-    } else if (char === "(") {
-      open.push({ kind: "(", from: text.length })
+    } else if (char === "}" && inside?.kind === "{") {
+      open.pop()
       text += char
+    } else if (char === "(" && inside?.kind !== "{") {
+      // Straight after `$(`, straight after another `(`, or inside either, it may be sums.
+      const summing = inside?.kind === "(" ? inside.summing === true || inside.from === text.length - 1 : inside?.kind === "$(" && inside.from === text.length && text[text.length - 2] === "$"
+      open.push({ kind: "(", from: text.length, summing })
+      text += char
+      word = "start"
     } else if (char === ")" && (inside?.kind === "$(" || inside?.kind === "(")) {
       open.pop()
       const around = open.at(-1)
@@ -89,13 +115,26 @@ function setQuotesAside(command: string): { text: string; inner: string[]; putBa
         around.sums = true
       }
       text += char
-    } else if (char === "#" && (at === 0 || /[\s;&|()`]/.test(source[at - 1]!))) {
-      // A comment runs to the end of its line, and a quote in it is no quote.
-      const end = source.indexOf("\n", at)
-      text += source.slice(at, end === -1 ? source.length : end)
-      at = (end === -1 ? source.length : end) - 1
+      // The end of a `$(…)` is inside a word. What follows any other `)` depends on what it ended.
+      if (inside.kind === "(") word = "unknown"
+    } else if (char === "#" && was !== "inside" && inside?.kind !== "{") {
+      // A comment, and a quote in it is no quote; but only where it is sure
+      // to be one, and not in what may be sums, which have no comments.
+      const sums = inside?.kind === "(" && inside.summing === true
+      const end = was === "start" && !sums ? commentEnd(source, at, open.some((each) => each.kind === "`"), open.some((each) => each.kind === "$(")) : undefined
+      if (end === undefined) {
+        unsure = true
+        text += char
+      } else {
+        text += source.slice(at, end)
+        at = end - 1
+      }
     } else {
       if (char === "$") dollar = at
+      // `$[…]` is sums in bash, with no comments, and to other shells a word that ends at the first blank.
+      if (char === "$" && source[at + 1] === "[") unsure = true
+      if (startsWord(char)) word = "start"
+      else if (char === "<" || char === ">" || char === ")") word = "unknown"
       text += char
     }
   }
@@ -113,6 +152,33 @@ function setQuotesAside(command: string): { text: string; inner: string[]; putBa
 // Each is looked for at one place in the text (`lastIndex`), not searched for.
 const SINGLE_QUOTED = /'[^']*'/y
 const PLAIN_DOUBLE_QUOTED = /"(?:[^"\\$`]|\\[^$`])*"/y
+
+// Whether a word can start where the text has got to, which is the only
+// place a `#` starts a comment. "start": after a space, a tab or a new
+// line, after `;`, `&`, `|` or `(`, and at the start of the text or of what
+// is inside `$(…)` or backticks. "inside": after anything that is part of a
+// word, which a quote, an escaped character such as `\ `, a `$(…)`, a
+// `${…}` and backticks all are, and so is white space of any other kind,
+// such as a carriage return. "unknown": after `<`, `>` or a `)` that does
+// not end a `$(…)`, where it depends on more than is read here.
+type Word = "start" | "inside" | "unknown"
+const startsWord = (char: string) => char === " " || char === "\t" || char === "\n" || char === ";" || char === "&" || char === "|"
+
+// Where a comment that starts at `at` ends: at the end of its line, or,
+// inside backticks, where they close when that comes first, since the
+// shell finds their end before it reads what is in them. Undefined when it
+// cannot be told. Inside `$(…)`, the bash that macOS still has reads a
+// comment by other rules than newer shells do: a quote or a bracket in it
+// can count as one, and a backslash at its end joins the next line to it.
+function commentEnd(source: string, at: number, inBackticks: boolean, inSubstitution: boolean): number | undefined {
+  const line = source.indexOf("\n", at)
+  let end = line === -1 ? source.length : line
+  for (let each = at; inBackticks && each < end; each += 1) {
+    if (source[each] === "\\") each += 1
+    else if (source[each] === "`") end = each
+  }
+  return inSubstitution && /['"`\\()]/.test(source.slice(at, end)) ? undefined : end
+}
 
 // The commands in a command line: the pieces between `&&`, `||`, `;`, `|`,
 // `&` and new lines, and whatever is run inside `$(…)`, `<(…)`, `>(…)` or
@@ -489,20 +555,29 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
     while (waiting.length > 0 && waiting.at(-1)!.depth > open.length) waiting.pop()
   }
   let unsure = false
+  let word: Word = "start"
   for (let at = 0; at < command.length; at += 1) {
     const char = command[at]!
     const inside = open.at(-1)
+    // Whether a command can stand where the text has got to.
+    const standing = inside === undefined || inside === "$(" || inside === "`"
+    const was: Word = word
+    word = "inside"
     if (inside === "'") {
       if (char === "'") open.pop()
     } else if (char === "\\") {
+      // A backslash at the end of a line joins the next line on, where the text was.
+      if (command[at + 1] === "\n") word = was
       out += command.slice(at, at + 2)
       at += 1
       continue
     } else if (char === "`") {
       // A backtick ends the nearest one open, whatever was opened after it.
       const started = open.lastIndexOf("`")
-      if (started === -1) open.push("`")
-      else open.length = started
+      if (started === -1) {
+        open.push("`")
+        word = "start"
+      } else open.length = started
       ended()
     } else if (command.startsWith("$((", at)) {
       open.push("))")
@@ -513,6 +588,7 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
       open.push("$(")
       out += "$("
       at += 1
+      word = "start"
       continue
     } else if (command.startsWith("${", at) || command.startsWith("$[", at)) {
       open.push(command[at + 1] === "{" ? "}" : "]")
@@ -546,21 +622,27 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
       open.push("$(")
       out += command.slice(at, at + 2)
       at += 1
+      word = "start"
       continue
     } else if ((char === "(" && (inside === "))" || inside === ")")) || (char === "[" && inside === "]")) {
       open.push(char === "(" ? ")" : "]")
-    } else if (char === "#" && (at === 0 || /[\s;&|()]/.test(command[at - 1]!))) {
-      // A comment runs to the end of its line.
-      const end = command.indexOf("\n", at)
-      out += command.slice(at, end === -1 ? command.length : end)
-      at = (end === -1 ? command.length : end) - 1
-      continue
+    } else if (char === "#" && was !== "inside" && inside !== "}") {
+      // A comment, in which a `<<` starts no heredoc and a quote is no
+      // quote: where a word can start, and a command can stand. Where that
+      // cannot be told, nothing from here on is taken for a heredoc.
+      const end = was === "start" && standing ? commentEnd(command, at, open.includes("`"), open.includes("$(")) : undefined
+      if (end === undefined) unsure = true
+      else {
+        out += command.slice(at, end)
+        at = end - 1
+        continue
+      }
     } else if (command.startsWith("<<<", at)) {
       // A here-string: its text is on the same line, and is a word like any other.
       out += "<<<"
       at += 2
       continue
-    } else if (command.startsWith("<<", at) && !unsure && (inside === undefined || inside === "$(" || inside === "`")) {
+    } else if (command.startsWith("<<", at) && !unsure && standing) {
       const tabs = command[at + 2] === "-"
       const found = heredocEnd(command, at + (tabs ? 3 : 2))
       if (found !== undefined) {
@@ -569,7 +651,9 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
         at = found.end - 1
         continue
       }
+      word = "unknown"
     } else if (char === "\n" && waiting.length > 0) {
+      word = "start"
       const heredocs = waiting.splice(0)
       if (!keep(out.slice(out.lastIndexOf("\n") + 1))) {
         // The bodies start on the next line, one after the other.
@@ -586,6 +670,10 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
         at = from - 1
         continue
       }
+    } else if (startsWord(char) || char === "(") {
+      word = "start"
+    } else if (char === "<" || char === ">" || char === ")") {
+      word = "unknown"
     }
     out += char
   }

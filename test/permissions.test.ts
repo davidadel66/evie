@@ -1139,6 +1139,74 @@ test("a `<<` that the shell does not start a heredoc with hides nothing after it
   expect(ran).toEqual([])
 })
 
+// The end of a command line in which a quote opened on the first line runs on
+// to the third, where it closes, and a push follows it: the shell runs the push.
+const QUOTE_RUNS_ON = "\ntrue\necho ' ; git push origin main ; echo ''"
+
+test("a # starts a comment only where the shell starts one, so the quote after any other # is still a quote", async () => {
+  const { attempt, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+
+  // Each was given to /bin/sh and to dash with the push made an echo, and both ran it.
+  for (const command of [
+    // The `#` is part of a word: after an escaped space or `;`, after a `$(…)`, backticks or `${…}`
+    // that close inside the word, after a quote, and after a carriage return.
+    "echo \\ #'" + QUOTE_RUNS_ON,
+    "echo \\;#'" + QUOTE_RUNS_ON,
+    "echo $(true)#'" + QUOTE_RUNS_ON,
+    "echo `true`#'" + QUOTE_RUNS_ON,
+    "echo 'a'#'" + QUOTE_RUNS_ON,
+    'echo "a"#\'' + QUOTE_RUNS_ON,
+    "echo a\r#'" + QUOTE_RUNS_ON,
+    "echo ${x:-a}#'" + QUOTE_RUNS_ON,
+    "echo $((1 + 1))#'" + QUOTE_RUNS_ON,
+    // A comment inside backticks ends where they close, and inside `${…}` a `#` is never one.
+    "echo `true #` '\ntrue\n' ; git push origin main ; echo ''",
+    "echo ${x:- #'}\ntrue\n'} ; git push origin main ; echo '\n'",
+    // A `<<` inside the quote is no heredoc, so nothing after it is its text.
+    "echo \\ #'\n<<EOF\n' ; git push origin main",
+    "echo $(true)#'\n<<EOF\n' ; git push origin main",
+    // And a `#` that does start a comment still does: a quote in it is no quote, and a `<<` in it no heredoc.
+    "ls # don't\ngit push origin main # it's done",
+    "(true)# don't\ngit push origin main # it's",
+    "true;# don't\ngit push origin main # it's",
+    "true &# don't\ngit push origin main # it's",
+    "true |# don't\ncat ; git push origin main # it's",
+    "(true)# <<EOF\ngit push origin main",
+    "true;# <<EOF\ngit push origin main",
+  ]) {
+    expect(`${JSON.stringify(command)} => ${await attempt(shell(command))}`).toStartWith(`${JSON.stringify(command)} => Not allowed: one of the owner's rules denies this.`)
+  }
+  expect(ran).toEqual([])
+
+  expect(partsOf("echo \\ #'\ntrue\necho ' ; git push ; echo ''")).toEqual(["echo \\ #'\ntrue\necho '", "git push", "echo ''"])
+  expect(partsOf("echo $(true)#'a; b' && ls")).toEqual(["echo $(true)#'a; b'", "ls", "true"])
+  expect(partsOf("echo `true #` 'a; b' && ls")).toEqual(["echo `true #` 'a; b'", "ls", "true #"])
+
+  const readOnly = await start({ mode: "read-only" })
+  for (const command of ["echo \\ #'\ntrue\necho ' ; touch made ; echo ''", "echo a\r#'\ntrue\necho ' ; touch made ; echo ''"]) {
+    expect(`${JSON.stringify(command)} => ${await readOnly.attempt(shell(command))}`).toStartWith(`${JSON.stringify(command)} => Not allowed`)
+  }
+  expect(readOnly.ran).toEqual([])
+})
+
+test("a # in everyday commands is read as before: a comment after a blank, and part of the word anywhere else", async () => {
+  expect(partsOf("ls -la # list everything")).toEqual(["ls -la # list everything"])
+  expect(partsOf("ls -la # it's all here\npwd # that's it")).toEqual(["ls -la # it's all here", "pwd # that's it"])
+  expect(partsOf("# Build it\nbun run build\n# Don't forget the tests\nbun test")).toEqual(["# Build it", "bun run build", "# Don't forget the tests", "bun test"])
+  expect(partsOf("result=$(\n  # count the lines\n  wc -l < notes.md\n) && echo \"$result\"")).toEqual(["result=$(", "# count the lines", "wc -l < notes.md", ")", 'echo "$result"', "# count the lines", "wc -l < notes.md"])
+  expect(partsOf("curl -s https://example.com/page#top | head -5")).toEqual(["curl -s https://example.com/page#top", "head -5"])
+  expect(partsOf("echo issue#12 'a; b' && git commit -m \"Fix #12; closes #13\"")).toEqual(["echo issue#12 'a; b'", 'git commit -m "Fix #12; closes #13"'])
+  expect(partsOf("echo $# ${#name} \"$#\" 'a; b'")).toEqual(["echo $# ${#name} \"$#\" 'a; b'"])
+  expect(partsOf("echo \\# 'a; b' ; echo \"${name#prefix}\" 'c; d'")).toEqual(["echo \\# 'a; b'", "echo \"${name#prefix}\" 'c; d'"])
+  expect(partsOf("cat > run.sh <<'EOF'\n#!/bin/sh\necho \"it's\" # don't\nEOF\nchmod +x run.sh")).toEqual(["cat > run.sh <<'EOF'", "chmod +x run.sh"])
+  expect(partsOf("cat <<EOF # it's the notes\nsome notes\nEOF\nls")).toEqual(["cat <<EOF # it's the notes", "ls"])
+
+  const { attempt, ran } = await start({ mode: "read-only" })
+  const looks = ["ls -la # list everything", "ls -la # it's all here\npwd # that's it", "echo issue#12", "echo $# ${#name}", "echo \\#", "grep -c '#' notes.md # count the headings"]
+  for (const command of looks) expect(`${command} => ${await attempt(shell(command))}`).toBe(`${command} => done`)
+  expect(ran).toHaveLength(looks.length)
+})
+
 test("in auto mode any command runs without asking inside the project and the temp folder, and so do the tools", async () => {
   const { attempt, asked } = await start({ mode: "auto" })
   const commands = [
