@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite"
 import { createHash, randomBytes } from "node:crypto"
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { openStore } from "../core/store.ts"
+import { makeDataFolder, openStore } from "../core/store.ts"
 
 // The tokens devices connect to the server with: one long random secret per
 // device, each with a name such as "laptop" or "phone", so that one can be
@@ -28,7 +28,7 @@ const hash = (secret: string) => createHash("sha256").update(secret).digest("hex
 // token taken back by the command is refused by a server that is already
 // running. `close` closes the database.
 export async function openTokens(home: string): Promise<Tokens & { close(): void }> {
-  await mkdir(home, { recursive: true })
+  await makeDataFolder(home)
   const db = openStore(join(home, "evie.db"))
   return { ...createTokens(db), close: () => db.close() }
 }

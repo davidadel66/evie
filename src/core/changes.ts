@@ -154,7 +154,7 @@ type Sides = Commands["read_file_sides"]["output"]
 
 // The most files one comparison reads and compares. Those past it are
 // listed by their paths, as too many, without being read.
-const MOST_FILES = 300
+export const MOST_FILES = 300
 // How many files are read at once.
 const AT_ONCE = 8
 

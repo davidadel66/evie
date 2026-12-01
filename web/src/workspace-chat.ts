@@ -24,11 +24,12 @@ export function chatTitle(session: SessionSummary | undefined, workspace: string
 export const fullSize = (chat: string, project: string) => (chat === NEW_CHAT ? addressOf({ draft: project }) : addressOf({ session: chat }))
 
 // One line of the side chat: the owner's message, with the names of the
-// files attached to it; evie's words, in Markdown; one quiet line for a
-// run of work or a note; or why a turn failed.
+// files attached to it; evie's words, in Markdown, which are `writing`
+// while they are the reply being written; one quiet line for a run of work
+// or a note; or why a turn failed.
 export type ChatLine = { key: string } & (
   | { kind: "owner"; text: string; files: string[] }
-  | { kind: "text"; text: string }
+  | { kind: "text"; text: string; writing?: true }
   | { kind: "step"; text: string }
   | { kind: "failed"; text: string }
 )
@@ -48,7 +49,7 @@ export function chatLines(items: readonly Item[]): ChatLine[] {
       case "owner":
         return [{ key, kind: "owner", text: item.text, files: [...(item.attachments ?? []).map((each) => each.name), ...(item.sending ?? []).map((each) => each.name)] }]
       case "reply":
-        return [{ key, kind: "text", text: item.text }]
+        return [{ key, kind: "text", text: item.text, ...(item.streaming && { writing: true as const }) }]
       case "question":
         return item.waiting ? [] : [{ key, kind: "text", text: item.text }]
       case "steps":

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
 import type { SessionState, SessionSummary } from "../../src/core/types.ts"
 import { addressOf, selectedIn } from "./address.ts"
 import { startedHere } from "./conversation.ts"
@@ -9,7 +9,7 @@ import { cn } from "./lib/utils.ts"
 import { toggleList, useListShown } from "./list-shown.ts"
 import { select, useSelected } from "./selection.ts"
 import { besides, deletedSelection, filterSessions, GENERAL, groupByProject, groupKey, inListOrder, keepOpenSettled, openSettled, projectLookedAt, renamedByF2, revealSettled, takeListNotice, titleOf, toggleSettled, workspaceToOpen, type OpenSettled } from "./session-list.ts"
-import { DeleteDialog, DraftRow, SessionRow } from "./SessionRow.tsx"
+import { DeleteDialog, DraftRow, SessionRow, type RowActions } from "./SessionRow.tsx"
 import type { Connection } from "./connection.ts"
 import { NewWorkspace } from "./NewWorkspace.tsx"
 import type { Sessions } from "./sessions.ts"
@@ -192,6 +192,9 @@ export function SessionList({ connection, sessions }: { connection: Connection; 
     }
   }, [])
 
+  // What a row does to its session: the same for every row each time the
+  // list is drawn, so that a row is drawn again only for a change of its own.
+  const actions = useMemo<RowActions>(() => ({ settle: sessions.settle, rename: sessions.rename, move: sessions.move, askDelete: setDeleting, edit: setEditing, refocus: setRefocus }), [sessions])
   const rows = (shown: SessionSummary[]) => (
     <ul className="flex flex-col gap-0.5">
       {shown.map((session) => (
@@ -201,18 +204,9 @@ export function SessionList({ connection, sessions }: { connection: Connection; 
           projects={list.projects}
           selected={session.session === selectedSession}
           now={now}
-          actions={{
-            settle: async (settled) => {
-              const refused = await sessions.settle(session.session, settled)
-              if (refused === undefined && session.session === selectedSession) setRefocus(session.session)
-              return refused
-            },
-            rename: (name) => sessions.rename(session.session, name),
-            move: (project) => sessions.move(session.session, project),
-            askDelete: () => setDeleting(session),
-          }}
-          editing={{ now: editing === session.session, start: () => setEditing(session.session), end: () => setEditing(undefined) }}
-          refocus={{ asked: refocus === session.session, done: () => setRefocus(undefined) }}
+          actions={actions}
+          editing={editing === session.session}
+          refocus={refocus === session.session}
         />
       ))}
     </ul>

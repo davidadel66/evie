@@ -104,12 +104,15 @@ export function youtube(options: YoutubeOptions = {}): Plugin {
     return { root: join(output, "youtube"), base: output, named: (path) => path }
   }
 
-  // Runs yt-dlp to describe a link. A failure is returned in words.
+  // Runs yt-dlp to describe a link. A failure is returned in words. The link
+  // comes after `--`, which ends yt-dlp's options: a video's link in a list
+  // is taken from yt-dlp's answer, and one that started with a dash would
+  // otherwise be obeyed as an option.
   async function describe(link: string, extra: string[], signal: AbortSignal): Promise<Info | string> {
     const timer = AbortSignal.timeout(YT_DLP_SECONDS * 1000)
     let child: Bun.Subprocess<"ignore", "pipe", "pipe">
     try {
-      child = Bun.spawn([program, "-J", "--no-playlist", "--no-warnings", "--ignore-no-formats-error", ...extra, link], {
+      child = Bun.spawn([program, "-J", "--no-playlist", "--no-warnings", "--ignore-no-formats-error", ...extra, "--", link], {
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",

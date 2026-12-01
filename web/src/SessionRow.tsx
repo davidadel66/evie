@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { memo, useEffect, useRef, useState, type ReactNode } from "react"
 import type { ListedProject, SessionSummary } from "../../src/core/types.ts"
 import { addressOf } from "./address.ts"
 import { Button } from "./components/ui/button.tsx"
@@ -19,14 +19,19 @@ import { whenAsked } from "./page-requests.ts"
 import { ProjectGlyph } from "./ProjectIcon.tsx"
 import { ageWords, nameFieldKey, nameToSave, titleOf } from "./session-list.ts"
 
-// What the owner can do to a session from its row, each giving back why
-// the server refused, or nothing.
+// What the owner can do to a session from its row, by the session's id.
+// The first three give back why the server refused, or nothing. They are
+// the same for every row, and from one drawing of the list to the next.
 export type RowActions = {
-  settle(settled: boolean): Promise<string | undefined>
-  rename(name: string): Promise<string | undefined>
-  move(project: string | null): Promise<string | undefined>
+  settle(session: string, settled: boolean): Promise<string | undefined>
+  rename(session: string, name: string): Promise<string | undefined>
+  move(session: string, project: string | null): Promise<string | undefined>
   // Asks whether to delete the session, in a dialog of the list's.
-  askDelete(): void
+  askDelete(session: SessionSummary): void
+  // Has a session's name typed in its row, or with none, no session's.
+  edit(session: string | undefined): void
+  // Asks for the focus on a session's menu button, or with none, no longer.
+  refocus(session: string | undefined): void
 }
 
 // One session in the list. Its menu renames it, moves it to another project
@@ -35,7 +40,11 @@ export type RowActions = {
 // has settled or brought back the selected session from its menu,
 // `refocus` asks for the focus back on the menu's button, wherever the row
 // has moved.
-export function SessionRow({
+//
+// It is drawn again only when what it is given changes: the list is drawn
+// again for every event of any session, since each changes one session's
+// line, and the other sessions' lines are the objects they were.
+export const SessionRow = memo(function SessionRow({
   session,
   projects,
   selected,
@@ -50,9 +59,10 @@ export function SessionRow({
   selected: boolean
   now: number
   actions: RowActions
-  // Whether its name is being typed in place, and what starts and ends that.
-  editing: { now: boolean; start(): void; end(): void }
-  refocus: { asked: boolean; done(): void }
+  // Whether its name is being typed in place.
+  editing: boolean
+  // Whether the focus is asked back on its menu's button.
+  refocus: boolean
 }) {
   // Why the server would not do what was asked, shown under it until its state changes.
   const [note, setNote] = useState<string>()
@@ -60,15 +70,24 @@ export function SessionRow({
   // A name being saved shows until the server has it.
   const [saving, setSaving] = useState<string>()
   const title = saving ?? titleOf(session)
+  const id = session.session
+  const edit = () => actions.edit(id)
+  const endEdit = () => actions.edit(undefined)
 
   async function save(typed: string) {
-    editing.end()
+    endEdit()
     const result = nameToSave(typed, title)
     if (result === undefined) return
     if ("refused" in result) return setNote(result.refused)
     setSaving(result.name)
-    setNote(await actions.rename(result.name))
+    setNote(await actions.rename(id, result.name))
     setSaving(undefined)
+  }
+  // The selected session settled or brought back has the focus asked back on its menu.
+  async function settle(settled: boolean) {
+    const refused = await actions.settle(id, settled)
+    if (refused === undefined && selected) actions.refocus(id)
+    setNote(refused)
   }
 
   return (
@@ -79,8 +98,8 @@ export function SessionRow({
       session={session.session}
       selected={selected}
       state={<State session={session} now={now} />}
-      field={editing.now ? <NameField title={title} save={save} cancel={editing.end} /> : undefined}
-      edit={editing.start}
+      field={editing ? <NameField title={title} save={save} cancel={endEdit} /> : undefined}
+      edit={edit}
       menu={
         <RowMenu
           title={title}
@@ -88,18 +107,18 @@ export function SessionRow({
           project={session.project}
           projects={projects}
           selected={selected}
-          settle={async (settled) => setNote(await actions.settle(settled))}
-          move={async (to) => setNote(await actions.move(to))}
-          rename={editing.start}
-          askDelete={actions.askDelete}
+          settle={settle}
+          move={async (to) => setNote(await actions.move(id, to))}
+          rename={edit}
+          askDelete={() => actions.askDelete(session)}
           opened={() => setNote(undefined)}
-          refocus={refocus}
+          refocus={{ asked: refocus, done: () => actions.refocus(undefined) }}
         />
       }
       note={note}
     />
   )
-}
+})
 
 // A new session not yet started, in a project or in General: the selected
 // row, at the top of its group, until its first message is sent, on the

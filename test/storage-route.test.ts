@@ -146,7 +146,7 @@ test("a preview pass serves an HTML mockup and its relative companion files with
   expect(csp).toContain("sandbox allow-scripts allow-forms")
   expect(csp).toContain("frame-ancestors 'self'")
   const base = url.slice(0, url.lastIndexOf("/") + 1)
-  expect(csp).toContain(`script-src 'unsafe-inline' 'unsafe-eval' ${base}`)
+  expect(csp).toContain(`script-src 'unsafe-inline' 'unsafe-eval' ${served.server.url}${base}`)
 
   // Companion CSS and JS load from the same pass with no cookie.
   const css = await fetch(`${served.server.url}${base}styles/main.css`)
@@ -164,4 +164,66 @@ test("a preview pass serves an HTML mockup and its relative companion files with
     headers: { Authorization: `Bearer ${served.token}` },
   })
   expect(notPreviewable.status).toBe(404)
+})
+
+test("an HTML mockup's policy names its pass's folder by its full address, the one it was asked for at, wherever it lets the page's own files in: a path alone is no source a browser accepts", async () => {
+  const { served, evie, put, project } = await serve()
+  await put(join(evie, "shown", "2026-11-22", "card", "card.html"), '<!doctype html><link rel="stylesheet" href="main.css"><script src="app.js"></script>')
+  await put(join(evie, "shown", "2026-11-22", "card", "main.css"), "body { color: #e8e4dc; }")
+  const minted = await fetch(`${served.server.url}/preview?${new URLSearchParams({ project, path: "shown/2026-11-22/card/card.html" })}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${served.token}` },
+  })
+  const { url } = (await minted.json()) as { url: string }
+  // The pass's folder, as a path: /preview/<pass>/
+  const folder = url.slice(0, url.lastIndexOf("/") + 1)
+  const port = new URL(served.server.url).port
+
+  // What each directive holds besides the folder, which is as it was.
+  const REST: Record<string, string[]> = {
+    "default-src": ["'none'"],
+    "script-src": ["'unsafe-inline'", "'unsafe-eval'"],
+    "style-src": ["'unsafe-inline'"],
+    "img-src": ["data:", "blob:"],
+    "font-src": ["data:"],
+    "connect-src": [],
+    "media-src": ["data:", "blob:"],
+    "frame-ancestors": ["'self'"],
+    sandbox: ["allow-scripts", "allow-forms"],
+  }
+  // The directives that let the page's own files in.
+  const OWN = ["script-src", "style-src", "img-src", "font-src", "connect-src", "media-src"]
+  const directivesOf = (policy: string) => policy.split(";").map((each) => each.trim().split(/\s+/)).map(([name, ...sources]) => ({ name: name!, sources }))
+
+  // Asked for at the server's own address, by another name for this
+  // computer, and through something that passes the request on under a
+  // name of its own, as the Host header says.
+  for (const [address, asked, headers] of [
+    [served.server.url, served.server.url, {}],
+    [`http://localhost:${port}`, `http://localhost:${port}`, {}],
+    ["http://evie.test:8443", served.server.url, { Host: "evie.test:8443" }],
+  ] as const) {
+    const answer = await fetch(`${asked}${url}`, { headers })
+    const directives = directivesOf(answer.headers.get("content-security-policy") ?? "")
+
+    expect([address, answer.status]).toEqual([address, 200])
+    expect(directives.map((each) => each.name)).toEqual(Object.keys(REST))
+    for (const { name, sources } of directives) {
+      const places = sources.filter((source) => !REST[name]!.includes(source))
+      expect([name, sources.filter((source) => REST[name]!.includes(source))]).toEqual([name, REST[name]!])
+      // The folder is named once where the page's own files are let in,
+      // and nowhere else, by an address a browser reads as one: its origin
+      // is the one the request was made to, and its path the folder's.
+      const read = places.map((place) => URL.parse(place)).map((place) => place && { origin: place.origin, path: place.pathname, rest: `${place.search}${place.hash}` })
+      expect([name, read]).toEqual([name, OWN.includes(name) ? [{ origin: address, path: folder, rest: "" }] : []])
+      expect([name, sources.filter((source) => source.startsWith("/"))]).toEqual([name, []])
+    }
+  }
+  // A file beside the page keeps the policy it had.
+  expect((await fetch(`${served.server.url}${folder}main.css`)).headers.get("content-security-policy")).toBe("default-src 'none'; frame-ancestors 'self'")
+  // An address that would end a source early, and so the policy's hold on
+  // the page, is no address of evie's, and is given nothing.
+  for (const host of ["evie.test;connect-src:1", "evie.test,evie.test:1"]) {
+    expect([host, (await fetch(`${served.server.url}${url}`, { headers: { Host: host } })).status]).toEqual([host, 404])
+  }
 })

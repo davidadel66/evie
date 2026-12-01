@@ -3,10 +3,11 @@ import type { ListedProject } from "../../src/core/types.ts"
 import { useAsking } from "./Asking.tsx"
 import { Button, buttonVariants } from "./components/ui/button.tsx"
 import type { Connection } from "./connection.ts"
-import { holdConversation, openDraft, startedHere, type Conversation, type Draft } from "./conversation.ts"
+import { apartFromReply, holdConversation, openDraft, startedHere, type Conversation, type Draft } from "./conversation.ts"
+import { Markdown, Writing } from "./Conversation.tsx"
 import { ArrowsOut, ArrowUpBold, Plus, X } from "./icons.tsx"
-import { renderMarkdown } from "./markdown.ts"
 import { sendDoes, type Asked } from "./questions.ts"
+import { useReadingPlace } from "./reading-place.ts"
 import type { SessionList, Sessions } from "./sessions.ts"
 import { onMac, pressed } from "./shortcuts.ts"
 import { useWide } from "./wide.ts"
@@ -85,8 +86,11 @@ function ChatHeader({ title, fresh, full }: { title: string; fresh?: string; ful
   )
 }
 
-// A session's chat, with its conversation held while it shows.
-function ChatSession({ connection, session }: { connection: Connection; session: string }) {
+// A session's chat, with its conversation held while it shows. It is drawn
+// again only for another session, and not each time the workspace around it
+// is, which the page's list of sessions has drawn again for every event of
+// any session.
+const ChatSession = memo(function ChatSession({ connection, session }: { connection: Connection; session: string }) {
   const [opened, setOpened] = useState<{ session: string; conversation: Conversation }>()
   useEffect(() => {
     const held = holdConversation(connection, session)
@@ -95,10 +99,14 @@ function ChatSession({ connection, session }: { connection: Connection; session:
   }, [connection, session])
   if (opened?.session !== session) return null
   return <Talking conversation={opened.conversation} />
-}
+})
 
 function Talking({ conversation }: { conversation: Conversation }) {
-  const state = useSyncExternalStore(conversation.subscribe, conversation.state)
+  // Read apart from the words of the reply being written, as the full
+  // conversation is: the lines are worked out again when something else
+  // changes, and for each frame of a reply streaming in, only the reply is
+  // drawn again, by `Writing`, which reads its words.
+  const state = useSyncExternalStore(conversation.subscribe, useMemo(() => apartFromReply(conversation), [conversation]))
   const lines = useMemo(() => sideChatOf(state), [state])
   const asking = useAsking(state.waiting)
   const { shown } = asking
@@ -127,7 +135,7 @@ function Talking({ conversation }: { conversation: Conversation }) {
 
   return (
     <>
-      <Lines lines={lines} readEarlier={() => conversation.readEarlier()}>
+      <Lines lines={lines} readEarlier={() => conversation.readEarlier()} writing={<Writing conversation={conversation} size="text-body" />}>
         {state.readingEarlier && <Step text="Reading the earlier chat" />}
         {state.problem !== undefined ? (
           <div className="flex flex-col items-start">
@@ -198,66 +206,21 @@ function Drafting({ draft, project }: { draft: Draft; project: string }) {
   )
 }
 
-// How near the bottom, in pixels, counts as at the bottom.
-const AT_BOTTOM = 32
-// How many of the first lines are remembered to keep the owner's place.
-const ANCHORS = 5
-
 // The chat's lines, then what ends them, kept at the bottom as they come
 // while the owner is there; one who has scrolled up is left where they
 // are. Within half a screen of the top, the page before is read, with
-// `readEarlier`, and the owner's place is kept as it joins above, as the
-// full conversation keeps it.
-function Lines({ lines, readEarlier, children }: { lines: ChatLine[]; readEarlier?: () => void; children?: ReactNode }) {
-  const scroller = useRef<HTMLDivElement>(null)
-  const content = useRef<HTMLDivElement>(null)
-  const stuck = useRef(true)
-  // Where the first few lines were as last drawn.
-  const drawn = useRef<{ key: string; top: number }[]>([])
-  const readIfNearTop = () => {
-    const box = scroller.current
-    if (box && readEarlier && box.scrollTop < box.clientHeight / 2) readEarlier()
-  }
-  // After each change, before it is shown: kept at the bottom, or moved by
-  // as far as the first of the lines drawn last time that is still there.
-  useLayoutEffect(() => {
-    const box = scroller.current
-    if (!box) return
-    const placed = (key: string) => box.querySelector<HTMLElement>(`[data-line="${CSS.escape(key)}"]`)
-    if (stuck.current) box.scrollTop = box.scrollHeight
-    else {
-      const anchor = drawn.current.find((each) => placed(each.key) !== null)
-      if (anchor) box.scrollTop += placed(anchor.key)!.offsetTop - anchor.top
-    }
-    drawn.current = [...box.querySelectorAll<HTMLElement>("[data-line]")].slice(0, ANCHORS).map((each) => ({ key: each.dataset.line!, top: each.offsetTop }))
-    readIfNearTop()
-  })
-  // What grows by itself, as a reply rewrapping when the window is resized.
-  useEffect(() => {
-    const box = scroller.current
-    if (!box || !content.current) return
-    const watch = new ResizeObserver(() => {
-      if (stuck.current) box.scrollTop = box.scrollHeight
-    })
-    watch.observe(content.current)
-    watch.observe(box)
-    return () => watch.disconnect()
-  }, [])
+// `readEarlier`, and the owner's place is kept as it joins above, all as
+// the full conversation keeps it, and by the same means (see
+// reading-place.ts). `writing` draws the reply being written, in its line.
+function Lines({ lines, readEarlier, writing, children }: { lines: ChatLine[]; readEarlier?: () => void; writing?: ReactNode; children?: ReactNode }) {
+  const { scroller, content, onScroll } = useReadingPlace({ mark: "data-line", readEarlier })
   return (
     // The browser's own anchoring is off, since this keeps the owner's place itself.
-    <div
-      ref={scroller}
-      onScroll={() => {
-        const box = scroller.current!
-        stuck.current = box.scrollHeight - box.scrollTop - box.clientHeight <= AT_BOTTOM
-        readIfNearTop()
-      }}
-      className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
-    >
+    <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
       <div ref={content} className="relative flex flex-col gap-3 px-gutter py-4">
         {lines.map((line) => (
           <div key={line.key} data-line={line.key} className="flex flex-col">
-            <Line line={line} />
+            {line.kind === "text" && line.writing ? writing : <Line line={line} />}
           </div>
         ))}
         {children}
@@ -275,8 +238,9 @@ function Line({ line }: { line: ChatLine }) {
           {line.files.length > 0 && <p className="text-caption break-words text-text-muted">{line.files.join(", ")}</p>}
         </div>
       )
+    // evie's words, drawn from their Markdown, again only when they change.
     case "text":
-      return <Said text={line.text} />
+      return <Markdown text={line.text} size="text-body" className="text-text" />
     case "step":
       return <Step text={line.text} />
     case "failed":
@@ -287,12 +251,6 @@ function Line({ line }: { line: ChatLine }) {
       )
   }
 }
-
-// evie's words, drawn from their Markdown, again only when they change.
-const Said = memo(function Said({ text }: { text: string }) {
-  const drawn = useMemo(() => renderMarkdown(text), [text])
-  return <div className="text-body break-words text-text [&>*+*]:mt-3">{drawn}</div>
-})
 
 // One quiet line: a run of evie's work, a note, or what the chat is doing.
 function Step({ text }: { text: string }) {

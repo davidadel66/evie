@@ -566,8 +566,9 @@ Its sections are the selected session's:
     branch, the work not committed, "Uncommitted"; it opens the diff on the
     same, which starts from the same place. A branch that cannot be
     compared says why, as the diff does. Every changed file in the
-    project's folder is counted, with `git diff --numstat`, and files git
-    does not track as added. How the branch stands is read from the folder
+    project's folder is counted, with `git diff --numstat`, and of the
+    files git does not track, the first 300, each up to a megabyte, as
+    added. How the branch stands is read from the folder
     with git, which reaches no other computer and writes nothing, when the
     card opens, when a turn ends, when the window has the focus back and
     each minute while the page is shown.
@@ -1320,9 +1321,13 @@ Rules go in `evie.json`, and are looked at before the mode:
   - For `shell` it is the command, and `*` stands for anything. A pattern
     that ends in a space and `*`, such as `git push *`, covers `git push`
     by itself and with anything after it.
+- `"exact": true` on a `shell` rule makes `match` one command and not a
+  pattern: the rule covers that command alone, and a `*` in it is only a
+  `*`. An "Always" answer for exactly one command is saved this way.
 
 A command line is judged one command at a time, so `git status && git push`
-is asked about for the push. A command that names a place outside the
+is asked about for the push, and so is a command run inside another, as in
+`echo $(git push)` or `cat <(git push)`. A command that names a place outside the
 project, such as `cat /etc/hosts`, counts as reaching outside it. A rule
 that denies reading or changing a file also stops a command that names it.
 
@@ -1357,6 +1362,11 @@ BRAVE_API_KEY=...
 is optional: without it Evie can still read a web page it is given the
 address of, but cannot search. `EVIE_TOKEN` is for a device that connects
 to a server on another computer; see "The server and other devices".
+
+A command Evie runs is not given these: the keys in `.env` never leave
+Evie, and a key or `EVIE_TOKEN` set in the environment `evie serve` was
+started with is taken out of the environment its commands get. The rest of
+that environment, `PATH` and `GH_TOKEN` among it, is passed on.
 
 **`evie.json` is for everything else:** the model, how long a reply may be,
 and which plugins load.

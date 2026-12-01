@@ -649,6 +649,28 @@ export function openConversation(connection: Connection, session: string, frame:
   return api
 }
 
+// A way to read a conversation apart from the words of the reply being
+// written, for what does not draw them: it gives the same object while only
+// those words change, so that what reads it is not drawn again for each
+// frame of a reply streaming in, and works out nothing again from the
+// events stored. Of the reply it says only whether one is being written:
+// its `replySoFar` is then `BEING_WRITTEN`, and what draws the reply reads
+// the words themselves as they come. With no reply being written, it is the
+// conversation as it is.
+export const BEING_WRITTEN = "…"
+export function apartFromReply(conversation: Pick<Conversation, "state">): () => ConversationState {
+  let from: ConversationState | undefined
+  let apart: ConversationState | undefined
+  return () => {
+    const now = conversation.state()
+    if (now === from) return apart!
+    from = now
+    const next = now.replySoFar === "" ? now : { ...now, replySoFar: BEING_WRITTEN }
+    if (apart === undefined || (Object.keys(next) as (keyof ConversationState)[]).some((key) => apart![key] !== next[key])) apart = next
+    return apart
+  }
+}
+
 // Two runs of a session's events as one, in order, each event once.
 export function merged(...runs: readonly (readonly StoredEvent[])[]): StoredEvent[] {
   const bySeq = new Map<number, StoredEvent>()

@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { constants } from "node:fs"
+import { mkdir, mkdtemp, open, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { instructions, models, type Plugin } from "../src/index.ts"
@@ -215,4 +216,86 @@ test("notes are not written through a link, and not into a .evie folder that is 
   await symlink(home, join(run.projectFolder, ".evie"))
   await expect(run.evie.send({ type: "write_instructions", project, text: "Hello." })).rejects.toThrow("not one evie keeps files in")
   expect((await run.evie.send({ type: "read_instructions", project })).canWrite).toBe(false)
+})
+
+// ---- Links, and files that are not ordinary ones -------------------------------------------------
+
+// A cloned repository can hold a link, or a huge file, in place of any of
+// a project's three files, and they are read without the project being trusted.
+
+test("a project's instruction file that is a link to a file outside the project is not read, so it cannot hand the model another file", async () => {
+  const { run, model, home, system } = await start()
+  await writeFile(join(home, ".env"), "OPENROUTER_API_KEY=secret-value\n")
+  await mkdir(join(run.projectFolder, ".evie"))
+  for (const name of ["AGENTS.md", "CLAUDE.md", ".evie/instructions.md"]) await symlink(join(home, ".env"), join(run.projectFolder, name))
+
+  expect(await system()).not.toContain("# Instructions")
+  expect(JSON.stringify(model.requests)).not.toContain("secret-value")
+  // The Settings tab shows what the model is given.
+  expect(await run.evie.send({ type: "read_instructions", project: run.project!.id })).toEqual({ ignored: [], notes: "", canWrite: true })
+})
+
+test("a link to an endless file in place of a project's instruction file is not read", async () => {
+  const { run, system } = await start()
+  await mkdir(join(run.projectFolder, ".evie"))
+  for (const name of ["AGENTS.md", "CLAUDE.md", ".evie/instructions.md"]) await symlink("/dev/zero", join(run.projectFolder, name))
+
+  expect(await system()).not.toContain("# Instructions")
+  expect(await run.evie.send({ type: "read_instructions", project: run.project!.id })).toEqual({ ignored: [], notes: "", canWrite: true })
+})
+
+test("an instruction file that is a link to another file of the project is read as before", async () => {
+  const { run, system } = await start()
+  await mkdir(join(run.projectFolder, "docs"))
+  await writeFile(join(run.projectFolder, "docs", "rules.md"), "Use tabs.\n")
+  await symlink(join("docs", "rules.md"), join(run.projectFolder, "AGENTS.md"))
+  await symlink("AGENTS.md", join(run.projectFolder, "CLAUDE.md"))
+
+  expect(await system()).toEndWith(
+    `The contents of ${join(await realpath(run.projectFolder), "AGENTS.md")} are given here in full, so you already have them: do not read that file to find them.\n\nUse tabs.`,
+  )
+  expect(await run.evie.send({ type: "read_instructions", project: run.project!.id })).toEqual({
+    repo: { name: "AGENTS.md", text: "Use tabs.", cut: false },
+    ignored: ["CLAUDE.md"],
+    notes: "",
+    canWrite: true,
+  })
+})
+
+test("the owner's own instruction file may be a link to a file elsewhere, as one data folder shares another's", async () => {
+  const { home, system } = await start()
+  const elsewhere = await realpath(await mkdtemp(join(tmpdir(), "evie-dotfiles-")))
+  cleanups.push(() => rm(elsewhere, { recursive: true, force: true }))
+  await writeFile(join(elsewhere, "my-agents.md"), "Always answer briefly.\n")
+  await symlink(join(elsewhere, "my-agents.md"), join(home, "AGENTS.md"))
+
+  expect(await system()).toContain(`The contents of ${join(home, "AGENTS.md")} are given here in full, so you already have them: do not read that file to find them.\n\nAlways answer briefly.`)
+})
+
+test("an instruction file that is not an ordinary file, such as a pipe nothing writes to, is passed over and holds no request up", async () => {
+  const { run, home, system } = await start({ project: { "CLAUDE.md": "From the Claude file." } })
+  const pipes = [join(run.projectFolder, "AGENTS.md"), join(home, "AGENTS.md")]
+  for (const pipe of pipes) {
+    expect(await Bun.spawn(["mkfifo", pipe]).exited).toBe(0)
+    // Lets go of a read left waiting on the pipe, should one ever be.
+    cleanups.push(() => open(pipe, constants.O_WRONLY | constants.O_NONBLOCK).then((held) => held.close(), () => {}))
+  }
+
+  const prompt = await Promise.race([system(), Bun.sleep(3000).then(() => "The request was never made.")])
+
+  expect(prompt).toContain("From the Claude file.")
+  expect(prompt).not.toContain("# Instructions from the owner")
+})
+
+test("only the start of an instruction file is read, however large the file is", async () => {
+  const { run, system } = await start()
+  const path = join(run.projectFolder, "AGENTS.md")
+  const file = await open(path, "w")
+  await file.write("Rule 1: keep it short.\n")
+  // Five gigabytes, none of them written to the disk: more than can be read whole.
+  await file.truncate(5 * 1024 ** 3)
+  await file.close()
+
+  expect(await system()).toEndWith(`Rule 1: keep it short.\n\n[This file is longer than 32 KiB, so the rest was left out. Read ${join(await realpath(run.projectFolder), "AGENTS.md")} if you need it.]`)
+  expect(await run.evie.send({ type: "read_instructions", project: run.project!.id })).toMatchObject({ repo: { name: "AGENTS.md", cut: true } })
 })

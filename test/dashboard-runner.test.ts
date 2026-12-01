@@ -32,6 +32,7 @@ async function setUp(options: Partial<DashboardRunnerOptions> = {}) {
       project: "project",
       folder,
       dashboard,
+      withheld: [],
       url: `http://127.0.0.1:${port}/`,
       ...(start !== undefined && { start: typeof start === "string" ? start : start(port) }),
     }

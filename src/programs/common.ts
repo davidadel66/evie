@@ -61,12 +61,16 @@ export async function reachServer(env: Settings): Promise<{ address: string; tok
 // The names a client on this computer reaches its own server by.
 const THIS_COMPUTER = ["127.0.0.1", "localhost", "[::1]"]
 
+// The setting that holds a token to connect with. It is a secret, so the
+// server does not hand it on to the commands it starts.
+export const TOKEN_SETTING = "EVIE_TOKEN"
+
 // The token to connect with: `EVIE_TOKEN`, or else this computer's own, which
 // `evie serve` saved in the data folder. `own` says it is the latter. This
 // computer's token is sent only to a server on this computer, so that it
 // never reaches another.
 async function tokenFor(env: Settings, address: string): Promise<{ token: string; own: boolean }> {
-  const given = env.EVIE_TOKEN?.trim()
+  const given = env[TOKEN_SETTING]?.trim()
   if (given) return { token: given, own: false }
   const elsewhere = Boolean(env.EVIE_SERVER?.trim()) && !THIS_COMPUTER.includes(new URL(address).hostname)
   if (elsewhere) {

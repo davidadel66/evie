@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { dataFolder } from "../core/evie.ts"
 import { gitEnv } from "../core/git.ts"
 import type { CheckedToolCall, Plugin, Project } from "../core/types.ts"
-import { patchFiles } from "./files/paths.ts"
+import { patchFiles } from "./files/patch.ts"
 
 // The built-in sync plugin. It backs up a project's `.evie/` folder, where
 // Evie keeps what it adds to the project, for a project whose own settings
@@ -165,6 +165,19 @@ export function sync(options: SyncOptions): Plugin {
     }
     const origin = await answer("remote", "get-url", "origin")
     let name = await answer("config", "--get", "evie.repository")
+    // The name is read from a file a model can write, and is handed to `gh`
+    // to ask whether the repository is private. One that `gh` could read as
+    // an option, such as `--jq=…`, could have it print an answer of the
+    // name's own choosing, so only a plain name goes any further.
+    if (name !== undefined && !PLAIN_NAME.test(name)) {
+      const shown = JSON.stringify(name.length > 200 ? `${name.slice(0, 200)}…` : name)
+      const usual = repositoryName(project)
+      throw new Error(
+        `Its git repository's own settings, ${join(gitDir, "config")}, set evie.repository to ${shown}, which is not the name of a repository on ` +
+          `GitHub, as ${usual} or someone/${usual} is, so nothing was pushed. Set it back to the name of the private repository evie made for ` +
+          `this project, then /sync: git -C ${evie} config evie.repository ${usual}.`,
+      )
+    }
     let made = false
     if (name === undefined) {
       if (origin !== undefined) {
@@ -238,7 +251,7 @@ export function sync(options: SyncOptions): Plugin {
   // The repository on GitHub, by its name on the owner's account, when
   // GitHub says it is private. Anything else ends the try.
   async function privateRepository(name: string, evie: string): Promise<{ url: string; sshUrl: string }> {
-    const viewed = await run(["gh", "repo", "view", name, "--json", "isPrivate,url,sshUrl"], evie)
+    const viewed = await run(["gh", "repo", "view", "--json", "isPrivate,url,sshUrl", "--", name], evie)
     if (viewed.code !== 0) {
       throw new Error(`Whether the repository ${name} on GitHub is private could not be checked, so nothing was pushed: ${failure("gh repo view", viewed)}`)
     }
@@ -261,9 +274,9 @@ export function sync(options: SyncOptions): Plugin {
     const base = repositoryName(project)
     for (let count = 1; count <= MOST_NAMES; count++) {
       const name = count === 1 ? base : `${base}-${count}`
-      if ((await run(["gh", "repo", "view", name, "--json", "name"], evie)).code === 0) continue
+      if ((await run(["gh", "repo", "view", "--json", "name", "--", name], evie)).code === 0) continue
       await step("gh repo create", ["gh", "repo", "create", name, "--private", "--source", evie, "--remote", "origin"])
-      await git("config", "evie.repository", name)
+      await git("config", "--", "evie.repository", name)
       return name
     }
     throw new Error(`Every name from ${base} to ${base}-${MOST_NAMES} is already taken on your GitHub account.`)
@@ -364,6 +377,10 @@ const STOPS_A_PUSH = [
 // Those of them that name nothing when they are empty, as a credential
 // helper that only clears those set before it does, so an empty one is let be.
 const EMPTY_IS_NONE = /^(credential\.(.+\.)?helper|core\.sshcommand|core\.askpass|core\.gitproxy|remote\..+\.proxy|http\.(.+\.)?proxy)$/
+// A repository's name as GitHub writes it, with or without its owner:
+// letters, digits, `.`, `_` and `-`, and not starting with a `-`, which
+// would make it an option to the program it is handed to.
+const PLAIN_NAME = /^(?!-)[\w.-]+(\/[\w.-]+)?$/
 // Whether a tool call may have changed something in the project's `.evie/`
 // folder: a file tool that names a file in it; any command, since what a
 // command changes cannot be told from its text; or showing a file, which

@@ -191,6 +191,24 @@ test("each tool result is examined once, for its short form and whether it faile
   expect(reads).toBe(2)
 })
 
+test("each call's input is read once, however many calls the conversation holds and however often it is drawn again", () => {
+  // More calls than any count of them kept would hold.
+  const asked = Array.from({ length: 2500 }, (_, at) => ({ id: `c${at}`, name: "read", arguments: `{"path":"src/file${at}.ts"}` }))
+  const events = session(event("turn_start", {}), event("user_message", { text: "Read them all" }), event("assistant_message", { text: "", toolCalls: asked }))
+  // What was read from each call's input, which is the same object for as long as it is not read again.
+  const read = (from: StoredEvent[]) => transcriptOf(view(from, { turnRunning: true })).flatMap((item) => (item.kind === "steps" ? item.calls.map((call) => call.fields) : []))
+
+  const first = read(events)
+  expect(first).toHaveLength(2500)
+  expect([first[0], first.at(-1)]).toEqual([{ path: "src/file0.ts" }, { path: "src/file2499.ts" }])
+  const again = read(events)
+  expect(again.filter((fields, at) => fields !== first[at])).toHaveLength(0)
+  // The same calls read again, as a new page from the server, are read again.
+  const reread = read(session(...events.map((each): Made => [each.type, structuredClone(each.body), each.time])))
+  expect(reread).toEqual(first)
+  expect(reread.filter((fields, at) => fields === first[at])).toHaveLength(0)
+})
+
 test("a run of one call says that call's sentence, a run of several counts them by kind, and a path is from the project's folder when the page knows it", () => {
   const events = session(
     event("turn_start", {}),
@@ -246,6 +264,30 @@ test("while a turn runs, the run being worked on says what its running call is d
   const writing = transcriptOf(view(fixingTheReadme().slice(0, 11), { turnRunning: true, replySoFar: "Fixed: the REA" }))
   expect(read(writing).slice(-2)).toEqual(["steps 1: Ran 2 commands and read 1 file [shell, read, shell]", "reply 1: Fixed: the REA (streaming)"])
   expect(callsOf(writing).every(([, running]) => running === false)).toBe(true)
+})
+
+test("the words of the reply being written are its own item's alone: whatever they are, every other item and its place are the same, so the page works the rest out once while a reply streams", () => {
+  const job: Job = { id: "j1", session: "s1", kind: "shell", title: "bun test --watch", status: "running", started: 1_004_500, outputFile: "/out" }
+  // A turn that has shown a file and is writing, with a job started, a note said in the page and a message on its way.
+  const running = session(
+    event("turn_start", {}, 1_000_000),
+    event("user_message", { text: "Draw the beds" }, 1_000_000),
+    event("assistant_message", { text: "Here they are.", toolCalls: [{ id: "c1", name: "show", arguments: '{"paths":["beds.svg"]}' }] }, 1_002_000),
+    event("tool_result", { callId: "c1", name: "show", text: "Shown.", details: { files: [{ storage: "session", path: "/shown/beds.svg", type: "image/svg+xml", size: 120 }] } }, 1_003_000),
+  )
+  // A turn that has ended, with words still coming, as a page that joined late can have.
+  const ended = [...fixingTheReadme()]
+  for (const [events, more] of [
+    [running, { turnRunning: true, jobs: [job], notes: [{ key: "said1", time: 1_003_000, text: "Compacted." }], pending: [{ text: "And the paths" }] }],
+    [ended, {}],
+  ] as [StoredEvent[], Partial<View>][]) {
+    const one = transcriptOf(view(events, { ...more, replySoFar: "…" }))
+    const other = transcriptOf(view(events, { ...more, replySoFar: "The beds run north to south." }))
+    expect(one.filter((item) => item.kind === "reply" && item.streaming)).toHaveLength(1)
+    expect(other).toEqual(one.map((item) => (item.kind === "reply" && item.streaming ? { ...item, text: "The beds run north to south." } : item)))
+  }
+  // The reply being written is not always the last thing drawn: a file the turn showed goes under it.
+  expect(read(transcriptOf(view(running, { turnRunning: true, replySoFar: "…" }))).slice(-2)).toEqual(["reply 1: … (streaming)", "shown 1: beds.svg"])
 })
 
 test("a running turn that is neither writing nor carrying out a call, nor waiting for an answer, is thinking, as T3 Code says it, at its end", () => {

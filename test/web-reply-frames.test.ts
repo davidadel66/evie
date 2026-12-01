@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import type { Command, EventBodies, Evie, EvieEvent, Job, StoredEvent } from "../src/core/types.ts"
 import { openConnection, type Connection, type ConnectionState } from "../web/src/connection.ts"
-import { openConversation, type Conversation, type ConversationState, type NextFrame } from "../web/src/conversation.ts"
+import { apartFromReply, BEING_WRITTEN, openConversation, type Conversation, type ConversationState, type NextFrame } from "../web/src/conversation.ts"
 import { transcriptOf } from "../web/src/transcript.ts"
 import { scriptedProvider, type ScriptedReply } from "./support/scripted-provider.ts"
 import { serveEvie } from "./support/served.ts"
@@ -161,6 +161,43 @@ test("pieces that arrive between frames reveal smoothly, at most once per frame,
   expect(after).toBeGreaterThan(before)
   expect(seen.length).toBe(after)
   expect(conversation.state().replySoFar).toBe("Thinking about the beds by the fence")
+})
+
+test("apart from the words of the reply being written, the conversation is the same object frame after frame, so that only the reply is drawn again for them, until something else changes", async () => {
+  const { connection, say } = standIn()
+  const frame = frames()
+  const conversation = open(connection, SESSION, frame.next)
+  await until(conversation, (state) => state.opened)
+  const apart = apartFromReply(conversation)
+  // With no reply being written, it is the conversation itself.
+  const before = apart()
+  expect(before).toBe(conversation.state())
+
+  // Each change the screen is told of, and what the conversation is then apart from the reply.
+  const seen = changes(conversation)
+  const apartSeen = new Set<ConversationState>()
+  conversation.subscribe(() => apartSeen.add(apart()))
+  say(piece("Thinking about the beds, the paths between them and the compost heap behind the shed."))
+  expect(frame.drain()).toBeGreaterThan(3)
+  expect(seen.length).toBeGreaterThan(3)
+  expect(apartSeen.size).toBe(1)
+
+  // It says that a reply is being written, and not its words; the rest is the conversation's.
+  const writing = apart()
+  expect(writing).not.toBe(before)
+  expect(writing).toEqual({ ...conversation.state(), replySoFar: BEING_WRITTEN })
+  expect(said(writing)).toEqual(["Plan the beds", BEING_WRITTEN])
+
+  // Something else changing, as a background job starting, changes it, once.
+  say(job("running"))
+  expect(apart()).not.toBe(writing)
+  expect(apart()).toBe(apart())
+  expect(apart().jobs).toHaveLength(1)
+
+  // Once the reply is stored, none is being written, and it is the conversation itself again.
+  say(reply("Thinking about the beds, the paths between them and the compost heap behind the shed."), end())
+  expect(apart()).toBe(conversation.state())
+  expect(said(apart()).at(-1)).toBe("Thinking about the beds, the paths between them and the compost heap behind the shed.")
 })
 
 test("an event after pieces not applied yet applies them first, while a plain final reply finishes gliding out before settling", async () => {

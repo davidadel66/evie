@@ -1,6 +1,6 @@
 import { readFileSync, renameSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { EndNotKnown } from "../core/jobs.ts"
 import { endedBy, endOf, exitFileOf, sameCommand, startCommand, startOf, stopGroup, type Ended, type Printed } from "../core/processes.ts"
 import { safeName } from "../core/tools.ts"
@@ -34,13 +34,14 @@ export function shell(): Plugin {
   return {
     name: "shell",
     setup(host) {
-      host.tools.add(shellTool)
+      host.tools.add(shellTool(host.withheld))
       host.jobKinds.add({ name: "shell", resume: resumeCommand })
     },
   }
 }
 
-const shellTool: Tool = {
+// `withheld` are the names in Evie's environment a command is started without.
+const shellTool = (withheld: readonly string[]): Tool => ({
   name: "shell",
   description:
     "Run a shell command and return what it printed. The command runs in the project folder, or in workdir when " +
@@ -79,6 +80,17 @@ const shellTool: Tool = {
     let folder = context.folder ?? homedir()
     if (input.workdir !== undefined) {
       const workdir = input.workdir as string
+      // The folder is a path, taken as it is written. The permissions plugin
+      // reads one that starts with $HOME as the home folder, as it would be
+      // in the command, so such a one is refused: what was judged before the
+      // command runs must be the folder it then runs in.
+      const home = /^(\$HOME\b|\$\{HOME\})/.exec(workdir)
+      if (home) {
+        return (
+          `"${workdir}" starts with $HOME, which is not filled in here: workdir is a path, not part of the command. Give the full path, such as ` +
+          `"${resolve(homedir(), `.${workdir.slice(home[0].length)}`)}"; for a folder of the project that is really named so, start with "./". The command was not run.`
+        )
+      }
       const resolved = resolvePath(workdir, { ...context, folder })
       if ("failure" in resolved) return resolved.failure
       const info = await statOrMissing(resolved.absolute)
@@ -90,7 +102,7 @@ const shellTool: Tool = {
     // Its number, output file and record come first, so that if Evie
     // restarts while this call waits, the next start finds the command.
     const reserved = context.jobs.reserve({ kind: "shell", title, call: context.callId })
-    const running = startCommand(command, folder, reserved.outputFile)
+    const running = startCommand(command, folder, reserved.outputFile, withheld)
     if (running.unwritable !== undefined) {
       reserved.release()
       return (
@@ -164,7 +176,7 @@ const shellTool: Tool = {
     reserved.release()
     return `${describe(first, printed, given, MOST_TOLD)}\n\n[${where}]`
   },
-}
+})
 
 // How much of a background command's output the model is told when it ends,
 // and how much of it is read to tell it from.

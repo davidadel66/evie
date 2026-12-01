@@ -652,11 +652,12 @@ function checkPermissions(value: unknown, file: string): void {
   if (mode !== undefined && !MODES.includes(mode as Mode)) wrong(`has a "mode" that is not one of: ${MODES.join(", ")}.`)
   const isRule = (rule: unknown) => {
     if (typeof rule !== "object" || rule === null) return false
-    const { action, match, effect } = rule as Record<string, unknown>
-    return typeof action === "string" && action !== "" && (match === undefined || typeof match === "string") && ["allow", "deny", "ask"].includes(effect as string)
+    const { action, match, effect, exact } = rule as Record<string, unknown>
+    const known = typeof action === "string" && action !== "" && (match === undefined || typeof match === "string") && ["allow", "deny", "ask"].includes(effect as string)
+    return known && (exact === undefined || typeof exact === "boolean")
   }
   const isRules = (list: unknown) => Array.isArray(list) && list.every(isRule)
-  const shape = 'Each rule is { "action": ..., "match": ..., "effect": "allow", "deny" or "ask" }.'
+  const shape = 'Each rule is { "action": ..., "match": ..., "effect": "allow", "deny" or "ask" }, and may say "exact": true.'
   if (rules !== undefined && !isRules(rules)) wrong(`has "rules" that are not a list of rules. ${shape}`)
   if (projects !== undefined && (typeof projects !== "object" || projects === null || Array.isArray(projects) || !Object.values(projects).every(isRules))) {
     wrong(`has "projects" that do not give a list of rules for each project folder. ${shape}`)

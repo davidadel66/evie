@@ -1,4 +1,4 @@
-import type { ChangedFile, Job, StoredEvent, TurnChanges } from "../../src/core/types.ts"
+import type { ChangedFile, Job, StoredEvent, ToolCall, TurnChanges } from "../../src/core/types.ts"
 import { shownFiles } from "../../src/plugins/show/record.ts"
 import { shownAttachment, type ShownAttachment } from "./attachments.ts"
 import { shownOf, type Shown } from "./shown.ts"
@@ -149,8 +149,8 @@ export function transcriptOf(view: View, changes: readonly TurnChanges[] = []): 
     return run
   }
   // A call, as asked for with its input as the model wrote it, read once.
-  const callOf = (id: string, name: string, written: string | undefined, time: number): Call => {
-    const read = written === undefined ? { fields: {}, input: "" } : readInput(id, written)
+  const callOf = (id: string, name: string, asked: ToolCall | undefined, time: number): Call => {
+    const read = asked === undefined ? { fields: {}, input: "" } : readInput(asked)
     const said = { name, input: read.input, fields: read.fields }
     return { id, name, kind: stepKind(name), sentence: stepWords(said, folder), target: stepTarget(said, view.folder), input: read.input, fields: read.fields, time, running: false, failed: false }
   }
@@ -174,7 +174,7 @@ export function transcriptOf(view: View, changes: readonly TurnChanges[] = []): 
         cut.add(turn)
       }
       for (const call of event.body.toolCalls ?? []) {
-        const made = callOf(call.id, call.name, call.arguments, event.time)
+        const made = callOf(call.id, call.name, call, event.time)
         calls.set(call.id, made)
         runAt(event.time).calls.push(made)
       }
@@ -356,24 +356,23 @@ function shortOf(result: string): string {
   return first.length > SHORT ? `${first.slice(0, SHORT)}…` : first
 }
 
-// A call's input, read once from what the model wrote, as each is kept by
-// the call's id, so that the conversation drawn again as a reply streams in
-// does not read every call again: its fields, and in short, on one line,
-// what it works on, as a file's path or a command, when it names one, or
-// else its first piece of text, or else the input as the model wrote it.
+// A call's input, read once from what the model wrote, so that the
+// conversation drawn again does not read every call again: its fields, and
+// in short, on one line, what it works on, as a file's path or a command,
+// when it names one, or else its first piece of text, or else the input as
+// the model wrote it. Each is kept by its call as the event holds it, as
+// each result is above, and let go with it: a call's input can be a whole
+// file, which must not stay once its conversation is closed.
 const NAMED = ["path", "command", "pattern", "url", "query", "description", "question", "name", "id"]
-const read = new Map<string, { written: string; fields: Record<string, unknown>; input: string }>()
-// How many calls' inputs are kept, the oldest let go first.
-const KEPT = 2000
-function readInput(id: string, written: string): { fields: Record<string, unknown>; input: string } {
-  const kept = read.get(id)
-  if (kept?.written === written) return kept
-  const fields = fieldsOf(written)
+const read = new WeakMap<ToolCall, { fields: Record<string, unknown>; input: string }>()
+function readInput(asked: ToolCall): { fields: Record<string, unknown>; input: string } {
+  const kept = read.get(asked)
+  if (kept !== undefined) return kept
+  const fields = fieldsOf(asked.arguments)
   const named = NAMED.map((name) => fields[name]).find((value) => typeof value === "string")
   const text = named ?? Object.values(fields).find((value) => typeof value === "string")
-  const made = { written, fields, input: oneLine(typeof text === "string" ? text : written) }
-  read.set(id, made)
-  if (read.size > KEPT) read.delete(read.keys().next().value!)
+  const made = { fields, input: oneLine(typeof text === "string" ? text : asked.arguments) }
+  read.set(asked, made)
   return made
 }
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim()

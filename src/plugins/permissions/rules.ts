@@ -2,9 +2,9 @@ import { statSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
 import type { CheckedToolCall } from "../../core/types.ts"
-import { patchFiles } from "../files/paths.ts"
+import { patchFiles } from "../files/patch.ts"
 import { followLinks } from "../guard.ts"
-import { cdTarget, isReadOnly, leavesForHome, partsOf, placesIn, plainWords, startOf } from "./shell.ts"
+import { cdTarget, isReadOnly, leavesForHome, partsOf, placesIn, plainOf, plainWords, readSurely, startOf, withoutQuotes } from "./shell.ts"
 
 // The rules of the permissions plugin: what a tool call is about to do, and
 // whether that is allowed, denied, or needs the owner's say-so. This file
@@ -36,7 +36,11 @@ export type Mode = (typeof MODES)[number]
 // For shell the pattern is the command, and `*` stands for anything. A
 // pattern ending in a space and `*`, such as `git push *`, covers the
 // command by itself and with anything after it, but not `git pushx`.
-export type Rule = { action: string; match?: string; effect: Effect }
+//
+// `exact` marks a shell rule whose `match` is one command and not a
+// pattern: it covers that command alone, and a `*` in it is only a `*`. An
+// "always" answer for exactly one command is kept this way.
+export type Rule = { action: string; match?: string; effect: Effect; exact?: boolean }
 
 // One thing a tool call does, in the terms the rules use. A call can do
 // several: a patch changes several files, and a command line can hold
@@ -206,8 +210,14 @@ export function actsOf(call: CheckedToolCall, folder: string | null): Act[] {
     const workdir = text(call.input.workdir)
     const runsIn = workdir === "" ? folder : fullPath(expandHome(workdir), folder)
     const parts = partsOf(text(call.input.command))
+    // Where the command could not be read for sure, no quote in its parts
+    // is trusted. Every word of a part is then a place it may name, and no
+    // part counts as staying inside the project, so that none is let
+    // through as only looking, or by a rule for a kind of command.
+    const sure = readSurely(text(call.input.command))
+    const seen = (part: string) => (sure ? part : withoutQuotes(part))
     const judged = parts.map((part) => {
-      const places = placesIn(part).map((place) => whereIs(place, runsIn))
+      const places = placesIn(seen(part)).map((place) => whereIs(place, runsIn))
       return { part, names: places.filter((place) => place !== "nowhere" && place !== "unknown"), outside: places.some((place) => place === "unknown" || (place !== "nowhere" && !isInside(folder, place))) }
     })
     // A command reaches outside the project when it runs in a folder
@@ -215,8 +225,8 @@ export function actsOf(call: CheckedToolCall, folder: string | null): Act[] {
     // has changed folder to somewhere outside, so have the ones after it.
     // This is what manual and read-only mode go by.
     const left = !isInside(folder, runsIn ?? homedir()) || judged.some(({ part, outside }) => leavesForHome(part) || (outside && /^(cd|pushd)$/.test(plainWords(part).words[0] ?? "")))
-    const commands = judged.map(({ part, names, outside }): Act => ({ action: "shell", target: part, inside: !left && !outside, kind: "command", names }))
-    return once([...commands, ...reachedBy(parts, runsIn ?? homedir(), folder)])
+    const commands = judged.map(({ part, names, outside }): Act => ({ action: "shell", target: part, inside: sure && !left && !outside, kind: "command", names }))
+    return once([...commands, ...reachedBy(parts.map(seen), runsIn ?? homedir(), folder)])
   }
   if (WEB_TOOLS.includes(call.name)) return [{ action: "web", target: text(call.input.url) || text(call.input.query), kind: "other" }]
   return [{ action: call.name, target: "", kind: "other" }]
@@ -224,7 +234,6 @@ export function actsOf(call: CheckedToolCall, folder: string | null): Act[] {
 
 // ---- Matching -------------------------------------------------------------------------
 
-const plainOf = (part: string) => plainWords(part).words.join(" ")
 const escaped = (text: string) => text.replace(/[.+?^${}()|[\]\\]/g, "\\$&")
 // File names differ only by case on a Mac, so there a rule must not either.
 const anyCase = process.platform === "darwin" ? "i" : ""
@@ -248,8 +257,9 @@ function pathMatches(pattern: string, target: string, folder: string | null): bo
   )
 }
 
-function commandMatches(pattern: string, command: string): boolean {
+function commandMatches(pattern: string, command: string, exact?: boolean): boolean {
   const tidy = pattern.trim()
+  if (exact) return tidy === command.trim()
   const open = tidy.endsWith(" *")
   const body = (open ? tidy.slice(0, -2) : tidy).split("*").map(escaped).join("[\\s\\S]*")
   return new RegExp(`^${body}${open ? "(\\s[\\s\\S]*)?" : ""}$`).test(command.trim())
@@ -259,7 +269,7 @@ function matches(rule: Rule, act: Act, folder: string | null): boolean {
   if (rule.action !== "*" && rule.action !== act.action) return false
   if (rule.match === undefined) return true
   if (act.kind === "path") return pathMatches(rule.match, act.target, folder)
-  return commandMatches(rule.match, act.target)
+  return commandMatches(rule.match, act.target, rule.exact)
 }
 
 // What happens to an act that no rule covers.
@@ -300,7 +310,7 @@ export function effectFor(act: Act, rules: readonly Rule[], mode: Mode, folder: 
     // A rule that denies a command is held against its plain form too, so
     // `git -C . push` does not get past a rule for `git push`.
     const plain = plainOf(act.target)
-    if (denies.some((rule) => rule.action === "shell" && rule.match !== undefined && commandMatches(rule.match, plain))) return "deny"
+    if (denies.some((rule) => rule.action === "shell" && rule.match !== undefined && plain.some((form) => commandMatches(rule.match!, form, rule.exact)))) return "deny"
     // A rule that denies reading or changing a file also stops a command
     // that names that file, so `cat .env` does not get past a rule for `.env`.
     const fileRules = denies.filter((rule) => (rule.action === "read" || rule.action === "edit") && rule.match !== undefined)
@@ -346,7 +356,7 @@ export function alwaysRule(act: Act, folder: string | null, mode: Mode): { rule:
   if (act.kind === "command") {
     // Outside the project only a rule for exactly the command allows it.
     const start = act.inside === false ? undefined : startOf(act.target)
-    if (start === undefined) return { rule: { action: "shell", match: act.target, effect: "allow" }, label: `exactly the command "${act.target}"` }
+    if (start === undefined) return { rule: { action: "shell", match: act.target, effect: "allow", exact: true }, label: `exactly the command "${act.target}"` }
     return { rule: { action: "shell", match: `${start} *`, effect: "allow" }, label: `commands that start with "${start}"` }
   }
   const label = act.action === "web" ? "using the web" : act.action === "subagent" ? "starting subagents" : act.action === "subagent_send" ? "giving subagents more work" : `the tool ${act.action}`
