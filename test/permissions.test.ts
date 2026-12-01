@@ -1281,6 +1281,32 @@ test("a single quote inside \"${…}\" is read as a quote by one shell and as te
   expect(partsOf("echo ${NAME:-'no one; yet'} && ls")).toEqual(["echo ${NAME:-'no one; yet'}", "ls"])
 })
 
+test("an & ends a command whatever is written beside it, unless it is part of a redirect in every shell", async () => {
+  const { attempt, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+
+  for (const command of [
+    // An escaped `>` is only a character, so the `&` after it ends the command: run by /bin/sh and by dash.
+    "echo \\>& git push origin main",
+    // `&>file` sends a command's output to a file in bash. Dash reads `&`, and then a new command
+    // with `>file` in front of it: given to dash with the push made a harmless command, it ran.
+    "echo hi &>/dev/null git push origin main",
+    "echo hi &> out.log git push origin main",
+    "echo hi &>>out.log git push origin main",
+  ]) {
+    expect(`${command} => ${await attempt(shell(command))}`).toStartWith(`${command} => Not allowed: one of the owner's rules denies this.`)
+  }
+  expect(ran).toEqual([])
+
+  expect(partsOf("echo \\>& git push")).toEqual(["echo \\>", "git push"])
+  expect(partsOf("echo hi &>/dev/null git push")).toEqual(["echo hi &>/dev/null git push", "git push"])
+  // The everyday forms are one command each, as before.
+  expect(partsOf("bun test &>/dev/null")).toEqual(["bun test &>/dev/null"])
+  expect(partsOf("bun test &> out.log && ls")).toEqual(["bun test &> out.log", "ls"])
+  expect(partsOf("bun test > out.log 2>&1 && ls >&2")).toEqual(["bun test > out.log 2>&1", "ls >&2"])
+  expect(partsOf("bun run build 2>&1 | tail -5 & wait")).toEqual(["bun run build 2>&1", "tail -5", "wait"])
+  expect(partsOf("echo 'a >& b' \"c &> d\" && ls")).toEqual(["echo 'a >& b' \"c &> d\"", "ls"])
+})
+
 test("a # in everyday commands is read as before: a comment after a blank, and part of the word anywhere else", async () => {
   expect(partsOf("ls -la # list everything")).toEqual(["ls -la # list everything"])
   expect(partsOf("ls -la # it's all here\npwd # that's it")).toEqual(["ls -la # it's all here", "pwd # that's it"])

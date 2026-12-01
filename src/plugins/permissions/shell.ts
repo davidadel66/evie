@@ -197,10 +197,21 @@ function commentEnd(source: string, at: number, inBackticks: boolean, inSubstitu
 // `withoutHeredocs`).
 export function partsOf(command: string, keep?: (line: string) => boolean): string[] {
   const { text, inner, putBack } = setQuotesAside(withoutHeredocs(command, keep))
-  const pieces = [text, ...inner].flatMap((piece) => piece.split(/&&|\|\||;|\|&?|\n|(?<![>&])&(?![>&])/))
+  const pieces = [text, ...inner].flatMap((piece) => piece.split(ENDS_COMMAND)).flatMap((piece) => [piece, ...(AFTER_BOTH_TO_FILE.exec(piece)?.slice(1) ?? [])])
   const parts = pieces.map((piece) => putBack(piece.trim())).filter((piece) => piece !== "")
   return parts.length > 0 ? parts : [command.trim()]
 }
+
+// What ends a command: `&&`, `||`, `;`, `|`, `|&`, a new line, and an `&`
+// that is not part of a redirect such as `2>&1` or `&>file`. A `>` or `&`
+// before it with a backslash before that is only a character, so the `&`
+// after `\>` does end the command.
+const ENDS_COMMAND = /&&|\|\||;|\|&?|\n|(?<!(?<!\\)[>&])&(?![>&])/
+// The words after `&>file` or `&>>file`. To bash they are more of the
+// command before it, whose output goes to the file. Dash ends that command
+// at the `&` and runs them as a command of their own, with `>file` before
+// it, so they are judged as one as well.
+const AFTER_BOTH_TO_FILE = /(?<!\\)&>>?\s*\S+\s+(\S[\s\S]*)$/
 
 // Words that run the command after them, and brackets that group commands.
 // They are looked past, with their options, to find the command itself.
