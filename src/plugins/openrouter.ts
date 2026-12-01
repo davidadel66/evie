@@ -154,14 +154,17 @@ export function createOpenRouterProvider(options: OpenRouterOptions): Provider {
         signal,
       }
 
-      // A request is sent again, up to three times, while none of its reply
-      // has been passed on: when it is refused for a passing reason or
-      // cannot be reached, and when a reply that had started fails before
-      // any of it arrived, as when the company running the model fails
-      // while the model is still thinking. Once part of a reply has been
-      // passed on, a failure ends it: the part cannot be taken back.
+      // A request is sent again while none of its reply has been passed on.
+      // One that is refused for a passing reason, or cannot be reached, is
+      // sent up to three more times. A reply that had started and then
+      // failed before any of it arrived, as when the company running the
+      // model fails while the model is still thinking, is asked for once
+      // more: each try can take as long as the model thinks, and is charged
+      // for what it read. Once part of a reply has been passed on, a
+      // failure ends it: the part cannot be taken back.
       let problem: Chunk | undefined
       let delay = 0
+      let askedAgain = false
       for (let attempt = 0; attempt <= RETRIES; attempt++) {
         if (attempt > 0) await sleep(delay, signal)
         if (signal.aborted) break
@@ -176,7 +179,7 @@ export function createOpenRouterProvider(options: OpenRouterOptions): Provider {
         }
         if (!response.ok) {
           problem = failed(`OpenRouter could not answer (${response.status}): ${await errorMessage(response)}`, response.status)
-          if (refusedForItself(response.status)) break
+          if (!passes(response.status)) break
           delay = retryAfter(response) ?? waitBefore(attempt)
           continue
         }
@@ -189,11 +192,16 @@ export function createOpenRouterProvider(options: OpenRouterOptions): Provider {
             yield chunk
             continue
           }
-          if (passedOn || attempt === RETRIES || signal.aborted) {
+          if (signal.aborted) {
+            yield failed("The request was cancelled.")
+            return
+          }
+          if (passedOn || askedAgain) {
             yield chunk.failure
             return
           }
           problem = chunk.failure
+          askedAgain = true
           sendAgain = true
           break
         }
@@ -327,11 +335,12 @@ function callWrittenAsText(text: string): boolean {
 type Again = { type: "again"; failure: Chunk }
 const again = (failure: Chunk): Again => ({ type: "again", failure })
 
-// Whether a request was refused for what is in it, and would be refused
-// again: a 4xx, other than one that says to wait (429) or that the request
-// took too long to arrive (408). Anything else is a passing fault, a code
-// that is missing or is not a number included.
-const refusedForItself = (status: number) => status >= 400 && status < 500 && status !== 408 && status !== 429
+// Whether a failure with this status, or error code, is a passing fault,
+// which sending the request again may get past: the request took too long
+// to arrive (408), was told to wait (429), or the server failed (5xx). Any
+// other may be refusing the request for what is in it, a code that is not
+// a number included, and is not sent again.
+const passes = (status: number) => status === 408 || status === 429 || status >= 500
 
 // How long to wait before a request is sent again: longer each time.
 const waitBefore = (attempt: number) => 1000 * 2 ** attempt
@@ -355,15 +364,25 @@ async function* readReply(response: Response, signal: AbortSignal): AsyncGenerat
       chunk = next.value
     } catch (cause) {
       // The connection broke part way through the reply.
-      if (signal.aborted) yield failed("The request was cancelled.")
-      else yield again(failed(`The connection to OpenRouter was lost: ${cause instanceof Error ? cause.message : String(cause)}`))
+      if (signal.aborted) {
+        yield failed("The request was cancelled.")
+        return
+      }
+      // A reply that had already said how it ended is whole: only its
+      // token counts, which come last, were lost.
+      if (finishReason !== undefined) break
+      yield again(failed(`The connection to OpenRouter was lost: ${cause instanceof Error ? cause.message : String(cause)}`))
       return
     }
     if (chunk.error) {
+      // The rest of the reply is not read, so the connection is let go
+      // before the request may be sent again.
+      await chunks.return(undefined)
       const code = chunk.error.code ?? "unknown"
       const status = Number(chunk.error.code)
       const failure = failed(`OpenRouter could not finish the reply (${code}): ${chunk.error.message ?? "no reason given"}`, status)
-      yield refusedForItself(status) ? failure : again(failure)
+      // A failure that gives no code says nothing against sending again.
+      yield chunk.error.code == null || passes(status) ? again(failure) : failure
       return
     }
     const choice = chunk.choices?.[0]

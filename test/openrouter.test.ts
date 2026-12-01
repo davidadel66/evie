@@ -232,13 +232,34 @@ test("a connection that breaks before any of the reply has arrived is made again
   expect(chunks.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
 })
 
-test("a reply that keeps failing before any of it arrives is given up on after three more tries", async () => {
-  const { chunks, calls, waits } = await ask([ok(upstreamFailed), ok(upstreamFailed), ok(upstreamFailed), ok(upstreamFailed)])
+// Each try can take as long as the model thinks, and is charged for what it
+// read, so a reply that had started is asked for only once more.
+test("a reply that fails again before any of it arrives is not asked for a third time", async () => {
+  const { chunks, calls, waits } = await ask([ok(upstreamFailed), ok(upstreamFailed)])
 
-  expect(calls).toHaveLength(4)
-  expect(waits).toEqual([1000, 2000, 4000])
+  expect(calls).toHaveLength(2)
+  expect(waits).toEqual([1000])
   expect(chunks).toEqual([
     { type: "finish", reason: "error", error: "OpenRouter could not finish the reply (502): JSON error injected into SSE stream" },
+  ])
+})
+
+test("a reply that fails with a code that is not a number is not asked for again, since it may be a refusal", async () => {
+  const named = data({ error: { code: "context_length_exceeded", message: "The request is too long for this model" }, choices: [] })
+  const { chunks, calls } = await ask([ok(named)])
+
+  expect(calls).toHaveLength(1)
+  expect(chunks.at(-1)).toMatchObject({ type: "finish", reason: "error", error: "OpenRouter could not finish the reply (context_length_exceeded): The request is too long for this model" })
+})
+
+test("a connection that breaks after a reply has said how it ended still gives the reply", async () => {
+  const whole = sse(piece(0, { id: "call_1", function: { name: "read", arguments: '{"path":"a.txt"}' } }), finish("tool_calls"))
+  const { chunks, calls } = await ask([{ status: 200, body: whole, cutOff: true }])
+
+  expect(calls).toHaveLength(1)
+  expect(chunks).toEqual([
+    { type: "tool_call", id: "call_1", name: "read", arguments: '{"path":"a.txt"}' },
+    { type: "finish", reason: "tool_calls" },
   ])
 })
 
