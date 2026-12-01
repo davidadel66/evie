@@ -302,6 +302,8 @@ export function createJobs(options: {
     },
 
     stopAllIn(session, why) {
+      // When Evie is closing, the closing stops every job and says so itself.
+      if (closing) return
       for (const running of (all.get(session) ?? []).filter(({ job }) => job.status === "running")) stopBecause(running, "session", why)
     },
 

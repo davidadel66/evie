@@ -305,6 +305,42 @@ test("stopping a subagent stops the background commands it started, so the stop 
   expect(toldChild).toEqual(["Background job 1 (sleep 30) was stopped because you were stopped. Start it again if it is still needed."])
 })
 
+test("a subagent stopped in the middle of a turn has its background commands stopped too", async () => {
+  const { run } = await start(
+    [{ calls: [hand("Serve the page.")] }, { text: "Started." }],
+    [{ calls: [{ name: "shell", input: { command: "sleep 30", background: true } }] }, { hang: true }],
+    [shell()],
+  )
+  await say(run, "go")
+  const jobOfChild = () => run.events.flatMap((event) => (event.type === "job" && event.session !== run.session ? [event.job.status] : []))
+  while (jobOfChild().length < 1) await until(run, (event) => event.type === "job")
+
+  await run.evie.send({ type: "run_command", session: run.session, name: "jobs", args: "stop 1" })
+  const stopped = (async () => {
+    while (notes(run).length < 1) await until(run, (event) => event.type === "note")
+  })()
+
+  expect(await Promise.race([stopped.then(() => true), Bun.sleep(5000).then(() => false)])).toBe(true)
+  expect(notes(run)[0]).toStartWith("Background job 1 (subagent: look into it) was stopped by the owner.")
+  expect(jobOfChild().at(-1)).toBe("stopped")
+})
+
+test("when Evie closes, a subagent's background command is noted as stopped once, by the closing", async () => {
+  const { run } = await start(
+    [{ calls: [hand("Serve the page.")] }, { text: "Started." }],
+    [{ calls: [{ name: "shell", input: { command: "sleep 30", background: true } }] }, { text: "A server is running." }],
+    [shell()],
+  )
+  await say(run, "go")
+  const child = childId(run)
+  while (!stored(run.events).some((event) => event.session === child && event.type === "turn_end")) await until(run, (event) => event.type === "turn_end")
+
+  await run.evie.close()
+
+  const toldChild = stored(run.events).flatMap((event) => (event.session === child && event.type === "note" ? [event.body.text] : []))
+  expect(toldChild).toEqual(["Background job 1 (sleep 30) was stopped because evie was closed. Start it again if it is still needed."])
+})
+
 // ---- Sessions ----------------------------------------------------------------------------------------------
 
 test("evie --continue reopens the owner's session and never a subagent's, and a subagent can be sent a message after a restart", async () => {
