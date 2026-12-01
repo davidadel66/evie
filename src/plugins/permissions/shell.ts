@@ -251,6 +251,14 @@ const isAssignment = (word: string) => /^\w+(\[[^\]]*\])?\+?=/.test(word)
 // sign, as `>` and `2>>` are, and has what it points to as the next word.
 const REDIRECT = /^(\d*[<>]|&>)/
 const REDIRECT_ALONE = /^(\d*(<<<|<<-?|<>|>>|>\||[<>]&?)|&>>?)$/
+// What the shell fills in as the command runs: `$name`, `$1`, `$@` and its
+// kin, `${…}`, `$(…)` and backticks. With nothing in it, it is no word at
+// all, and what is written after it is the command.
+const FILLED_IN = /^(?:\$\w+|\$[@*#?!$-]|\$\{[^{}]*\}|\$\([^()]*\)|`[^`]*`)+/
+// The pattern of a `case` with its `)`, as `x)`, `(x)` and `*)`, after which
+// its commands come; and the name of a function with its `()`, before its.
+const CASE_PATTERN = /^\(?[^()]*\)$/
+const FUNCTION_NAME = /^[\w.-]+\(\)$/
 // git's own options that take a value as the next word.
 const GIT_TAKES_VALUE = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"]
 
@@ -262,7 +270,13 @@ const GIT_TAKES_VALUE = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", 
 //   `byPath`   the program was named by a path, such as ./ls, so it is not
 //              known to be the usual program of that name
 //   `gitIn`    the folders git was told to work in, by `-C` or `--work-tree`
-export function plainWords(part: string): { words: string[]; altered: boolean; byPath: boolean; gitIn: string[] } {
+//
+// `behind` also looks past what a command may only be behind: something the
+// shell may make nothing of, the pattern of a `case`, the name of a function
+// it is in. That is for holding a rule that denies against it (`plainOf`):
+// the first word of a part may as well be the command itself, or the end of
+// what is in brackets, so nothing else is told this way.
+export function plainWords(part: string, behind = false): { words: string[]; altered: boolean; byPath: boolean; gitIn: string[] } {
   let words = part.replace(/^[({\s]+/, "").split(/\s+/).filter((word) => word !== "")
   let altered = false
   while (words.length > 0) {
@@ -273,6 +287,18 @@ export function plainWords(part: string): { words: string[]; altered: boolean; b
       // `2>&1 git push` is a push: the shell takes the redirect off and runs the rest.
       altered = true
       words = words.slice(REDIRECT_ALONE.test(words[0]!) ? 2 : 1)
+    } else if (behind && FILLED_IN.test(words[0]!)) {
+      // `$@ git push` is a push when `$@` holds nothing, and so is `$@git push`.
+      const rest = words[0]!.replace(FILLED_IN, "")
+      words = rest === "" ? words.slice(1) : [rest, ...words.slice(1)]
+    } else if (behind && words[0] === "case" && words.includes("in")) {
+      // `case x in x) git push`: the command comes after the pattern, which is taken off next.
+      words = words.slice(words.indexOf("in") + 1)
+    } else if (behind && (CASE_PATTERN.test(words[0]!) || FUNCTION_NAME.test(words[0]!))) {
+      words = words.slice(1)
+    } else if (behind && (words[1] === "()" || words[0] === "function")) {
+      // `name () { git push; }` and `function name { git push; }`.
+      words = words.slice(2)
     } else if (LOOKED_PAST.includes(words[0]!)) {
       const harmless = OPTIONS_DO_MORE[words[0]!]
       words = words.slice(1)
@@ -306,9 +332,16 @@ export function plainWords(part: string): { words: string[]; altered: boolean; b
 // command is held against this as well as against the command as written.
 export function plainOf(part: string): string {
   const { text, unquote } = setQuotesAside(part)
+  // What is run inside the command is written here as `$@`, the innermost
+  // first: one word whatever it holds, and no part of a name beside it.
+  let flat = text
+  for (let before = ""; before !== flat; ) {
+    before = flat
+    flat = flat.replace(/\$\([^()]*\)|`[^`]*`/g, () => "$@")
+  }
   // A space inside a quoted word is kept from parting it while the words are gone through.
-  const handed = text.split(/\s+/).map((word) => unquote(word).replace(/["'\\]/g, "").replace(/\s/g, "\u0001"))
-  return plainWords(handed.join(" ")).words.join(" ").replaceAll("\u0001", " ")
+  const handed = flat.split(/\s+/).map((word) => unquote(word).replace(/["'\\]/g, "").replace(/\s/g, "\u0001"))
+  return plainWords(handed.join(" "), true).words.join(" ").replaceAll("\u0001", " ")
 }
 
 // Tools whose first argument says what they do, so a rule names both words.

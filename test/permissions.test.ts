@@ -1434,6 +1434,51 @@ test("$$ is the shell's own number, and the second $ of it starts no ${…} or $
   expect(partsOf("echo $$$(git push) $$${x:-'a; b'}")).toEqual(["echo $$$(git push) $$${x:-'a; b'}", "git push"])
 })
 
+test("a rule that denies holds for a command after something the shell may make nothing of, after a case pattern, and in a function", async () => {
+  const { attempt, asked, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+
+  // Each was given to /bin/sh and to dash with the push made an echo, and both ran it.
+  for (const command of [
+    // With nothing in it, what the shell fills in is no word at all, and the next word is the command.
+    "$@ git push origin main",
+    "$* git push origin main",
+    "$1 git push origin main",
+    "$MADE_UP_UNSET git push origin main",
+    "${MADE_UP_UNSET} git push origin main",
+    "$(true) git push origin main",
+    "$(: nothing at all) git push origin main",
+    "`true` git push origin main",
+    '"$@" git push origin main',
+    "$@git push origin main",
+    "$(true)git push origin main",
+    "${MADE_UP_UNSET}git push origin main",
+    "$MADE_UP_UNSET $(true) git push origin main",
+    // The command of a `case` comes after the `)` of its pattern.
+    "case x in x) git push origin main;; esac",
+    "case x in (x) git push origin main;; esac",
+    "case x in y) true;; x) git push origin main;; esac",
+    "case x in y | x) git push origin main;; esac",
+    "case x in *) git push origin main;; esac",
+    // And a function's commands are run when it is.
+    "f() { git push origin main; }; f",
+    "f () { git push origin main; }; f",
+  ]) {
+    expect(`${command} => ${await attempt(shell(command))}`).toStartWith(`${command} => Not allowed: one of the owner's rules denies this.`)
+  }
+  expect(ran).toEqual([])
+
+  // Other commands written these ways are not denied.
+  for (const command of ["$EDITOR notes.md", "$(which git) status", "case $1 in start) git status;; *) git fetch origin;; esac", "f() { git status; }; f", "echo \"$(git status)\" $@"]) {
+    expect(`${command} => ${await attempt(shell(command))}`).toBe(`${command} => done`)
+  }
+  expect(asked).toEqual([])
+
+  // Only a rule that denies is held against this. Whether a command only looks is told as before:
+  // the `ls)` that ends what is in brackets is no pattern of a `case`.
+  const readOnly = await start({ mode: "read-only" })
+  for (const command of ["(cd src && ls)", "(cd src; ls) # list them", "(cd src; pwd) 2>&1"]) expect(`${command} => ${await readOnly.attempt(shell(command))}`).toBe(`${command} => done`)
+})
+
 test("a # in everyday commands is read as before: a comment after a blank, and part of the word anywhere else", async () => {
   expect(partsOf("ls -la # list everything")).toEqual(["ls -la # list everything"])
   expect(partsOf("ls -la # it's all here\npwd # that's it")).toEqual(["ls -la # it's all here", "pwd # that's it"])
