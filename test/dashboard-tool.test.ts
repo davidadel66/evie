@@ -136,6 +136,34 @@ test("a call that gives both a page and an app, neither, a command with a page, 
   expect(await call({ name: " " })).toBe('Not done: `name` is the tab\'s name, as the owner sees it, such as "Health".')
 })
 
+test("a file that is not an HTML page is not added, since a tab can only open a page", async () => {
+  const { call, put, settingsFile } = await start()
+  await put(".evie/notes.md", "# Notes\n")
+
+  expect(await call({ name: "Notes", path: ".evie/notes.md" })).toBe(
+    "Not done: .evie/notes.md is not an HTML page. A tab shows a page whose name ends in .html: build one, in .evie/dashboards/<name>/, and call dashboard again with its path.",
+  )
+  expect(await Bun.file(settingsFile).exists()).toBe(false)
+})
+
+test("a call that is not done leaves no .evie folder behind in a project that had none", async () => {
+  const { call, folder } = await start()
+
+  expect(await call({ name: "Health", path: ".evie/dashboards/health/index.html" })).toStartWith("Not done: there is no file")
+  expect(await call({ name: "News", url: "https://example.com" })).toStartWith("Not done:")
+  expect(await Bun.file(join(folder, ".evie")).exists()).toBe(false)
+  expect(await realpath(join(folder, ".evie")).catch(() => "none")).toBe("none")
+})
+
+test("names that differ only in their spacing or their capitals are one tab", async () => {
+  const { call, put, tabs } = await start()
+  await put(".evie/dashboards/health/index.html")
+  await call({ name: "My Health", path: ".evie/dashboards/health/index.html" })
+
+  expect(await call({ name: " my   health ", path: ".evie/dashboards/health/index.html" })).toStartWith('Changed the tab "my health" of this workspace.')
+  expect((await tabs()).map((tab) => tab.name)).toEqual(["my health"])
+})
+
 test("a settings file that cannot be read as settings is left as it is", async () => {
   const { call, put, settingsFile } = await start()
   await put(".evie/dashboards/health/index.html")
@@ -188,9 +216,10 @@ test("in a project the owner has not trusted, the tab is written and the model i
   const { call, put, tabs } = await start({ trusted: false })
   await put(".evie/dashboards/health/index.html")
 
-  expect(await call({ name: "Health", path: ".evie/dashboards/health/index.html" })).toEndWith(
-    "The owner sees the new tab when they open or reload the workspace. This project's settings are not trusted yet, so its tabs are not shown: " +
-      "tell the owner, who can trust it in evie's settings.",
+  expect(await call({ name: "Health", path: ".evie/dashboards/health/index.html" })).toBe(
+    'Added the tab "Health" to this workspace. It shows .evie/dashboards/health/index.html as the file is each time the tab is opened, ' +
+      "so to change what the owner sees, change the file. This project's settings are not trusted yet, so the owner does not see its tabs: " +
+      "tell them, and that they can trust the project in evie's settings.",
   )
   expect((await tabs()).map((tab) => tab.name)).toEqual(["Health"])
 })

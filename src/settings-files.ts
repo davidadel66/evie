@@ -464,8 +464,12 @@ export async function changeOwnSettings(folder: string, home: string, change: (s
   if (evie === undefined) throw new Error("This project's .evie folder is not one evie keeps files in (it is a link, or is inside evie's data folder), so its settings cannot be changed.")
   const file = join(evie, "evie.json")
   if ((await lstat(file).catch(() => undefined))?.isSymbolicLink()) throw new Error("This project's settings file, .evie/evie.json, is a link, which evie does not write through.")
-  await mkdir(evie, { recursive: true })
-  await update(file, change)
+  // The folder is made only once the change has gone through, so that one
+  // that is refused leaves nothing behind.
+  await update(file, async (settings) => {
+    await change(settings)
+    await mkdir(evie, { recursive: true })
+  })
 }
 
 // Adds a project folder to one of the two lists, and takes it off the other.

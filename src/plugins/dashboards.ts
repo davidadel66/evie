@@ -45,7 +45,9 @@ type Tab = { name: string; path: string } | { name: string; url: string; start?:
 class NotDone extends Error {}
 
 const given = (value: unknown) => (typeof value === "string" ? value.trim() : "")
-const nameOf = (listed: unknown) => (typeof listed === "object" && listed !== null ? given((listed as { name?: unknown }).name) : "")
+// A name as it is kept and compared: with single spaces, so that two that look the same are one tab.
+const named = (value: unknown) => given(value).split(/\s+/).join(" ")
+const nameOf = (listed: unknown) => (typeof listed === "object" && listed !== null ? named((listed as { name?: unknown }).name) : "")
 
 export function dashboards(options: DashboardsOptions): Plugin {
   const home = options.dataFolder ?? dataFolder({})
@@ -57,7 +59,9 @@ export function dashboards(options: DashboardsOptions): Plugin {
       "Put a dashboard in this workspace's tabs, where the owner opens it in evie whenever they like: a page you built for " +
       "them to come back to, such as a tracker or a report. Give the tab's `name` and one of two things. `path` is an HTML " +
       "file inside the project's .evie folder: build the page in .evie/dashboards/<name>/, with the files it needs beside " +
-      "it and relative paths to them, since it is shown in a sealed frame that reaches nothing outside that folder. `url` " +
+      "it and relative paths to them. It is shown in a sealed frame that reaches nothing outside that folder: nothing loads " +
+      "from the internet, so every script, style, font and picture has to be a file there, and the page cannot keep anything " +
+      "in the browser, such as localStorage. `url` " +
       "is the address of an app on this computer, such as http://127.0.0.1:5173, and `start` the command that starts it " +
       "in the project folder, which evie runs by itself when the tab is opened. A name that already has a tab changes that " +
       "tab. With `remove` set to true, the tab is taken away and its files are left where they are.",
@@ -75,10 +79,13 @@ export function dashboards(options: DashboardsOptions): Plugin {
     async run(input, context) {
       const folder = context.folder
       if (folder === null) return "Not done: a dashboard belongs to a workspace, and this session has no project. Work in a project's session to give it one."
-      const name = given(input.name)
+      const name = named(input.name)
       if (name === "") return 'Not done: `name` is the tab\'s name, as the owner sees it, such as "Health".'
-      // Said after a change, when the tab will not be seen yet.
-      const notShownYet = trusted(folder) ? "" : " This project's settings are not trusted yet, so its tabs are not shown: tell the owner, who can trust it in evie's settings."
+      // When the owner will see a change. A project's tabs are shown only once they have trusted it.
+      const seen = (what: string) =>
+        trusted(folder)
+          ? `The owner sees ${what} when they open or reload the workspace.`
+          : "This project's settings are not trusted yet, so the owner does not see its tabs: tell them, and that they can trust the project in evie's settings."
 
       let done = ""
       try {
@@ -90,7 +97,7 @@ export function dashboards(options: DashboardsOptions): Plugin {
           if (input.remove === true) {
             if (at === -1) throw new NotDone(`Not done: there is no tab named "${name}". ${namesOf(listed)}`)
             settings.dashboards = listed.toSpliced(at, 1)
-            done = `Took the tab "${name}" away. Its files are where they were.`
+            done = `Took the tab "${name}" away. Its files are where they were.${trusted(folder) ? "" : ` ${seen("")}`}`
             return
           }
 
@@ -106,14 +113,14 @@ export function dashboards(options: DashboardsOptions): Plugin {
             "path" in tab
               ? `It shows .evie/${tab.path} as the file is each time the tab is opened, so to change what the owner sees, change the file.`
               : `It shows the app at ${tab.url}${tab.start === undefined ? ", which has to be running" : `, which evie starts with "${tab.start}" when the tab is opened`}.`
-          done = `${at === -1 ? "Added" : "Changed"} the tab "${name}" ${at === -1 ? "to" : "of"} this workspace. ${shows} The owner sees ${at === -1 ? "the new tab" : "the change"} when they open or reload the workspace.`
+          done = `${at === -1 ? "Added" : "Changed"} the tab "${name}" ${at === -1 ? "to" : "of"} this workspace. ${shows} ${seen(at === -1 ? "the new tab" : "the change")}`
         })
       } catch (cause) {
         if (cause instanceof NotDone) return cause.message
         // The settings file could not be read as settings, or could not be written.
         return `Not done: ${(cause instanceof Error ? cause.message : String(cause)).replace(/\.$/, "")}. The settings file was left as it is. Tell the owner, who can fix it.`
       }
-      return `${done}${notShownYet}`
+      return done
     },
   }
 
@@ -141,6 +148,10 @@ function tabFor(name: string, input: Record<string, unknown>, folder: string, ho
   // The settings file keeps a page by its path inside .evie.
   const inside = relative(evie, file)
   if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw new NotDone(`Not done: ${path} is not in the project's .evie folder. ${where}`)
+  // The web UI opens a tab's file as a page, and only a page.
+  if (!/\.html?$/i.test(file)) {
+    throw new NotDone(`Not done: ${path} is not an HTML page. A tab shows a page whose name ends in .html: build one, in .evie/dashboards/<name>/, and call dashboard again with its path.`)
+  }
   return { name, path: inside.split(sep).join("/") }
 }
 

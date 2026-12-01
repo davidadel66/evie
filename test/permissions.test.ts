@@ -268,7 +268,8 @@ test("putting a dashboard in a workspace's tabs is changing the project's settin
   expect(await attempt(app)).toBe("done")
   expect(asked).toHaveLength(before)
   expect(await attempt({ name: "dashboard", input: { name: "Kitchen", url: "http://127.0.0.1:5173", start: "cat /etc/hosts" } }, NO)).toStartWith("The owner said no to this")
-  expect(asked.at(-1)?.text).toContain("cat /etc/hosts")
+  expect(asked.at(-1)?.text).toEndWith("whenever the tab is opened:\n\n  cat /etc/hosts")
+  expect(asked.at(-1)?.choices).toEqual([YES, NO])
 
   await mode("read-only")
   expect(await attempt(page)).toStartWith("Not allowed: evie is in read-only mode")

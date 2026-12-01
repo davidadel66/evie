@@ -61,10 +61,14 @@ export type Act = {
   // For a read: whether it is a file a command names, which is the command's
   // to decide, outside auto mode.
   byCommand?: boolean
-  // It is asked about each time, with no always answer: working in the
-  // home folder or the root itself, since one would cover nearly
-  // everything, and putting a dashboard in a workspace's tabs.
+  // For working outside: it is in the home folder or the root itself, which
+  // is asked about each time, with no always answer, since one would cover
+  // nearly everything.
   noAlways?: boolean
+  // It is part of a call that is asked about each time, with no always
+  // answer, because the call is one change and not a kind of work: putting
+  // a dashboard in a workspace's tabs.
+  oneOff?: boolean
 }
 
 const READ_TOOLS = ["read", "grep", "glob"]
@@ -238,7 +242,7 @@ export function actsOf(call: CheckedToolCall, folder: string | null): Act[] {
   if (call.name === "dashboard") {
     const start = text(call.input.start).trim()
     const acts = [...path("edit", join(".evie", "evie.json")), ...(start === "" ? [] : actsOf({ ...call, name: "shell", input: { command: start } }, folder))]
-    return once(acts).map((act) => ({ ...act, noAlways: true }))
+    return once(acts).map((act) => ({ ...act, oneOff: true }))
   }
   if (WEB_TOOLS.includes(call.name)) return [{ action: "web", target: text(call.input.url) || text(call.input.query), kind: "other" }]
   return [{ action: call.name, target: "", kind: "other" }]
