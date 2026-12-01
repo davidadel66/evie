@@ -261,6 +261,21 @@ test("a # that the shell does not start a comment with hides nothing after it fr
   }
 }, 60_000)
 
+test("a heredoc that is waiting for its text when the reading becomes unsure hides nothing from the guard", async () => {
+  const { shell } = await project()
+
+  // bash prints the heredoc and runs the last line: given to /bin/sh with an echo in its place.
+  for (const hidden of ["sudo ls", "git reset --hard", "cat ~/.ssh/id_rsa"]) {
+    for (const start of ["cat <<EOF; echo $'a\\'b'\ndata\nEOF\n: \\'", "cat <<EOF | tee $'a\\'b'\ndata\nEOF\necho \\'"]) {
+      const command = `${start}\n${hidden}`
+      expect(`${JSON.stringify(command)} => ${await shell(command)}`).toStartWith(`${JSON.stringify(command)} => Blocked by the guard:`)
+    }
+  }
+  // A heredoc on a line that is read for sure is still data.
+  const command = "cat > notes.md <<EOF; printf $'a\\tb\\n'\nsudo is never needed\nEOF"
+  expect(await shell(command)).toBe("reached the tool")
+})
+
 test("a blocked command says why, and that the owner can run it themselves", async () => {
   const { shell } = await project()
 

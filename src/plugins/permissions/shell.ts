@@ -538,8 +538,9 @@ function heredocEnd(text: string, start: number): { word: string; end: number } 
 // only where a command can stand: not in sums (`$((1<<2))`, `((…))`,
 // `$[…]`), where it moves bits, and not in `${…}`, where it is part of a
 // value. A heredoc started inside `$(…)` or backticks that end before the
-// line does has no text. And once a `$'…'` is met that shells end at
-// different places, nothing after it is taken for a heredoc.
+// line does has no text. And once something is met that shells read in
+// different ways, such as a `$'…'` they end at different places, nothing
+// after it is taken for a heredoc, nor is one that was waiting for its text.
 //
 // `keep` is given each line that starts heredocs, and keeps their text when
 // it says so, as the guard does for a heredoc a shell reads as commands.
@@ -557,7 +558,15 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
   const ended = () => {
     while (waiting.length > 0 && waiting.at(-1)!.depth > open.length) waiting.pop()
   }
+  // From where the text cannot be read for sure, no `<<` is taken for a
+  // heredoc. A heredoc already waiting for its text is given up as well:
+  // where its text starts depends on the same reading, so its text stays,
+  // to be judged as commands.
   let unsure = false
+  const doubt = () => {
+    unsure = true
+    waiting.length = 0
+  }
   let word: Word = "start"
   for (let at = 0; at < command.length; at += 1) {
     const char = command[at]!
@@ -603,7 +612,7 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
     } else if (char === "'" || char === '"') {
       // `$'…'` ends at the first `'` with no backslash before it in bash,
       // and at the first `'` in other shells.
-      if (char === "'" && command[at - 1] === "$" && command[command.indexOf("'", at + 1) - 1] === "\\") unsure = true
+      if (char === "'" && command[at - 1] === "$" && command[command.indexOf("'", at + 1) - 1] === "\\") doubt()
       open.push(char)
     } else if (char === ")" && inside === "$(") {
       open.pop()
@@ -634,7 +643,7 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
       // quote: where a word can start, and a command can stand. Where that
       // cannot be told, nothing from here on is taken for a heredoc.
       const end = was === "start" && standing ? commentEnd(command, at, open.includes("`"), open.includes("$(")) : undefined
-      if (end === undefined) unsure = true
+      if (end === undefined) doubt()
       else {
         out += command.slice(at, end)
         at = end - 1

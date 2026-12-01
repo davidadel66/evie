@@ -1221,6 +1221,23 @@ test("a backslash at the end of a line joins the next line on with no gap, but n
   expect(readOnly.ran).toHaveLength(3)
 })
 
+test("a heredoc that is waiting for its text when the reading becomes unsure keeps its text to be judged", async () => {
+  // bash ends the `$'…'` after `b`, prints the heredoc and runs the last line. Read the other way, the
+  // quote runs on to the fourth line, and the heredoc's text would be taken from after that.
+  const command = "cat <<EOF; echo $'a\\'b'\ndata\nEOF\n: \\'\ngit push origin main"
+  expect(partsOf(command)).toEqual(["cat <<EOF", "echo $'a\\'b'", "data", "EOF", ": \\'", "git push origin main"])
+  // The same when it is a `#` that cannot be told for a comment.
+  expect(partsOf("cat <<EOF; (true)#'\ndata\nEOF\ngit push origin main")).toEqual(["cat <<EOF", "(true)#'", "data", "EOF", "git push origin main"])
+
+  const { attempt, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+  expect(await attempt(shell(command))).toStartWith("Not allowed: one of the owner's rules denies this.")
+  expect(ran).toEqual([])
+
+  // A heredoc whose line is read for sure is still data, with a `$'…'` on the line or without.
+  expect(partsOf("cat <<EOF; printf $'a\\tb\\n'\ngit push origin main\nEOF\nls")).toEqual(["cat <<EOF", "printf $'a\\tb\\n'", "ls"])
+  expect(partsOf("cat <<EOF # it's the notes\ngit push origin main\nEOF\nls")).toEqual(["cat <<EOF # it's the notes", "ls"])
+})
+
 test("a # in everyday commands is read as before: a comment after a blank, and part of the word anywhere else", async () => {
   expect(partsOf("ls -la # list everything")).toEqual(["ls -la # list everything"])
   expect(partsOf("ls -la # it's all here\npwd # that's it")).toEqual(["ls -la # it's all here", "pwd # that's it"])
