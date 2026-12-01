@@ -275,7 +275,20 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
   const jobs = createJobs({
     outputFolder: join(home, "tool-output"),
     emit,
-    tell: (session, text, wake, kept) => sessions.get(session)?.loop.tell(text, wake, kept),
+    tell: (session, text, wake, kept) => {
+      const told = sessions.get(session)
+      told?.loop.tell(text, wake, kept)
+      // A job of a subagent's own that ends wakes it for a turn no one
+      // asked for. The session that started it follows that turn as a job,
+      // as it does the others, and so is told what the subagent reports.
+      // Nothing is followed when the note started no turn, as when Evie is closing.
+      if (!wake || told?.parent === undefined || !told.loop.busy()) return
+      const starter = sessions.get(told.parent)
+      for (const kind of starter?.host.jobKinds.list() ?? []) {
+        const work = kind.follow?.(session, { children: starter!.children })
+        if (work) jobs.start(told.parent, work)
+      }
+    },
   })
   const dashboardApps = createDashboardRunner({ logFolder: join(home, "dashboard-logs"), ...options.liveDashboards })
 
@@ -390,13 +403,12 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
       },
       async whenIdle(id) {
         const { loop } = child(id)
-        // A subagent has nothing left to do when its turns have ended and
-        // so have any background jobs of its own, whose ending wakes it for
-        // another turn.
-        do {
-          await loop.idle()
-          await jobs.whenEnded(id)
-        } while (loop.busy())
+        // A subagent is idle when its turn has ended, whether or not
+        // background jobs of its own are still running, as in OpenCode.
+        // Waiting for those too kept a subagent that had left a server
+        // running from ever reporting.
+        do await loop.idle()
+        while (loop.busy())
         // Its report is what it said in full in its last turn, not something from an earlier round.
         const events = log.events(id)
         const lastTurn = events.slice(events.findLastIndex((event) => event.type === "turn_start"))
@@ -406,14 +418,15 @@ export async function createEvie(options: EvieOptions): Promise<Core> {
           reply: said?.type === "assistant_message" ? said.body.text : "",
           ended: ended?.type === "turn_end" ? ended.body.reason : "error",
           ...(ended?.type === "turn_end" && ended.body.error !== undefined && { error: ended.body.error }),
+          running: jobs.list(id).flatMap((job) => (job.status === "running" ? [{ id: job.id, title: job.title }] : [])),
         }
       },
       busy: (id) => sessions.get(id)?.loop.busy() ?? false,
       // Stopping is stopping: messages it had not yet read are dropped, so
       // that it does not carry on with them by itself, and the background
-      // jobs it started are stopped with it. Left running, one that never
-      // ends, such as a server, would keep the stop from ever finishing,
-      // since a subagent has not finished while a job of its own runs.
+      // jobs it started are stopped with it. Left running, one would wake
+      // it for another turn when it ended, and one that never ends, such
+      // as a server, would have nothing left to stop it.
       stop: (id) => {
         const { loop } = child(id)
         inbox.take(id)

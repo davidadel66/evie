@@ -105,9 +105,15 @@ export function subagents(options: SubagentsOptions = {}): Plugin {
             .finally(() => {
               if (following.get(child) === entry) following.delete(child)
             })
-            .then(({ reply, ended, error }) => {
+            .then(({ reply, ended, error, running }) => {
               const again = `To send this subagent a further message, use subagent_send with the id "${child}".`
-              if (ended === "completed") return `Its report:\n\n${reply || "(It ended without saying anything.)"}\n\n${again}`
+              // What it left running is said, as OpenCode says it: the report may not be its last.
+              const left =
+                running.length === 0
+                  ? ""
+                  : `It left background work of its own running: ${running.map((job) => `job ${job.id} (${job.title})`).join(", ")}. When one ends it is woken, and you are ` +
+                    "told what it reports then. To have one stopped, tell it to with subagent_send.\n\n"
+              if (ended === "completed") return `Its report:\n\n${reply || "(It ended without saying anything.)"}\n\n${left}${again}`
               const why = ended === "cancelled" ? "It was stopped before it finished." : `It failed: ${(error ?? "no reason was given").replace(/\.$/, "")}.`
               throw new Error(`${why}${reply ? ` The last thing it said:\n\n${reply}` : ""}\n\n${again}`)
             }),
@@ -122,7 +128,12 @@ export function subagents(options: SubagentsOptions = {}): Plugin {
       const follow = (child: string, context: ToolContext) =>
         context.jobs.start(round(child, context.children, `subagent: ${started.get(child) ?? context.children.name(child) ?? child}`))
       // A round an earlier run of Evie left, which the core has carried on.
-      host.jobKinds.add({ name: "subagent", resume: (job, { children }) => round(String(job.keep.child), children, job.title) })
+      host.jobKinds.add({
+        name: "subagent",
+        resume: (job, { children }) => round(String(job.keep.child), children, job.title),
+        // A turn the subagent began by itself is followed like any other round, unless one is being followed now.
+        follow: (child, { children }) => (following.has(child) ? undefined : round(child, children, `subagent: ${started.get(child) ?? children.name(child) ?? child}`)),
+      })
 
       host.on("before_request", async (request, context) => {
         const all = await agents()

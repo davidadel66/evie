@@ -340,6 +340,11 @@ export type JobKind = {
   // The kind, as the plugin's work names it.
   name: string
   resume(job: JobRecord, context: { children: Children }): JobWork
+  // The work that follows a turn a subagent began by itself, as when a job
+  // of its own ended and woke it, so that the session that started it is
+  // told what it reports. Nothing when that turn is being followed
+  // already. Only the kind whose work is a subagent's round has this.
+  follow?(subagent: string, context: { children: Children }): JobWork | undefined
 }
 
 // ---- Subagents ----------------------------------------------------------------
@@ -357,9 +362,11 @@ export type Children = {
   // Sends a further message to one of this session's subagents. It keeps
   // its conversation, whether it is still working or has finished.
   send(child: string, text: string): Promise<void>
-  // Settles when the subagent next has nothing left to do, with its last
-  // reply and how its last turn ended.
-  whenIdle(child: string): Promise<{ reply: string; ended: "completed" | "error" | "cancelled"; error?: string }>
+  // Settles when the subagent next goes idle: its turn has ended and no
+  // message is waiting for it. Gives its last reply, how its last turn
+  // ended, and the background jobs of its own that are still running. One
+  // of those ending wakes it for a turn no one asked for; see `JobKind.follow`.
+  whenIdle(child: string): Promise<{ reply: string; ended: "completed" | "error" | "cancelled"; error?: string; running: { id: string; title: string }[] }>
   // Whether the subagent is working now.
   busy(child: string): boolean
   // Stops what the subagent is doing.
