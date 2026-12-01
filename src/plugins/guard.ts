@@ -5,7 +5,7 @@ import { dataFolder } from "../core/evie.ts"
 import type { CheckedToolCall, Plugin } from "../core/types.ts"
 import { patchFiles } from "./files/patch.ts"
 import { ownShownFolder } from "./show/files.ts"
-import { partsOf, placesIn, runsInput, withoutHeredocs } from "./permissions/shell.ts"
+import { partsOf, placesIn, readSurely, runsInput, withoutHeredocs, withoutQuotes } from "./permissions/shell.ts"
 
 // The built-in guard. It stops the most clearly destructive commands before
 // they run, and keeps the tools out of a few private folders.
@@ -144,8 +144,11 @@ function shellReason(call: CheckedToolCall, privateFolders: string[], projectFol
   // The folder to run in is read as the check above reads it, with a `~`
   // or `$HOME` at its start as the home folder.
   const runsIn = typeof call.input.workdir === "string" ? resolve(projectFolder, atHome(call.input.workdir).replace(/^~(?=\/|$)/, home)) : projectFolder
+  // Where the command could not be read for sure, text that looks quoted in
+  // one of its parts may not be, so each word of it is looked at too.
+  const sure = readSurely(whole, runsInput)
   for (const part of partsOf(whole, runsInput)) {
-    for (const place of placesIn(atHome(part))) {
+    for (const place of placesIn(atHome(sure ? part : withoutQuotes(part)))) {
       if (ownSkill(place.replace(/^~(?=\/|$)/, home))) continue
       if (insidePrivate(place, privateFolders, runsIn)) return `${place} is in a private folder.`
     }

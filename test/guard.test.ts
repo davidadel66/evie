@@ -293,6 +293,22 @@ test("a single quote inside \"${…}\", which shells read in two ways, hides not
   expect(await made.call("shell", { command: 'echo "${NAME:-none}" "${list[0]:-"no; one"}"' }, general.session)).toBe("reached the tool")
 })
 
+test("where a command cannot be read for sure, a private folder is found in its parts whatever quotes are around it", async () => {
+  const made = await toolProject([standIns, guard()])
+  stop = made.run.stop
+  const general = await made.run.evie.send({ type: "open_session" })
+
+  // Dash ends the `$'…'` at its first `'`, so the name after it is not quoted, and `cat` reads it:
+  // given to dash with a made-up file in place of the key, it printed the file.
+  for (const command of ["cat $'\\'' ; x ' .ssh/id_rsa ''", "cat $'\\'' ; x \" .aws/credentials \"\"", "cat \"${x:-'}\" ; y ' .ssh/id_rsa ' '}\"'"]) {
+    expect(`${command} => ${await made.call("shell", { command }, general.session)}`).toStartWith(`${command} => Blocked by the guard:`)
+  }
+  // A command that is read for sure is judged as before: quoted text is one word, and names no place.
+  for (const command of ["echo 'never read .ssh/id_rsa' \"or .aws/credentials\"", "git commit -m 'keep .ssh/id_rsa out; and .gnupg'"]) {
+    expect(`${command} => ${await made.call("shell", { command }, general.session)}`).toBe(`${command} => reached the tool`)
+  }
+})
+
 test("a << inside the square brackets of a word hides nothing after it from the guard", async () => {
   const { shell } = await project()
 

@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import type { CheckedToolCall } from "../../core/types.ts"
 import { patchFiles } from "../files/patch.ts"
 import { followLinks } from "../guard.ts"
-import { cdTarget, isReadOnly, leavesForHome, partsOf, placesIn, plainWords, startOf } from "./shell.ts"
+import { cdTarget, isReadOnly, leavesForHome, partsOf, placesIn, plainWords, readSurely, startOf, withoutQuotes } from "./shell.ts"
 
 // The rules of the permissions plugin: what a tool call is about to do, and
 // whether that is allowed, denied, or needs the owner's say-so. This file
@@ -210,8 +210,14 @@ export function actsOf(call: CheckedToolCall, folder: string | null): Act[] {
     const workdir = text(call.input.workdir)
     const runsIn = workdir === "" ? folder : fullPath(expandHome(workdir), folder)
     const parts = partsOf(text(call.input.command))
+    // Where the command could not be read for sure, no quote in its parts
+    // is trusted. Every word of a part is then a place it may name, and no
+    // part counts as staying inside the project, so that none is let
+    // through as only looking, or by a rule for a kind of command.
+    const sure = readSurely(text(call.input.command))
+    const seen = (part: string) => (sure ? part : withoutQuotes(part))
     const judged = parts.map((part) => {
-      const places = placesIn(part).map((place) => whereIs(place, runsIn))
+      const places = placesIn(seen(part)).map((place) => whereIs(place, runsIn))
       return { part, names: places.filter((place) => place !== "nowhere" && place !== "unknown"), outside: places.some((place) => place === "unknown" || (place !== "nowhere" && !isInside(folder, place))) }
     })
     // A command reaches outside the project when it runs in a folder
@@ -219,8 +225,8 @@ export function actsOf(call: CheckedToolCall, folder: string | null): Act[] {
     // has changed folder to somewhere outside, so have the ones after it.
     // This is what manual and read-only mode go by.
     const left = !isInside(folder, runsIn ?? homedir()) || judged.some(({ part, outside }) => leavesForHome(part) || (outside && /^(cd|pushd)$/.test(plainWords(part).words[0] ?? "")))
-    const commands = judged.map(({ part, names, outside }): Act => ({ action: "shell", target: part, inside: !left && !outside, kind: "command", names }))
-    return once([...commands, ...reachedBy(parts, runsIn ?? homedir(), folder)])
+    const commands = judged.map(({ part, names, outside }): Act => ({ action: "shell", target: part, inside: sure && !left && !outside, kind: "command", names }))
+    return once([...commands, ...reachedBy(parts.map(seen), runsIn ?? homedir(), folder)])
   }
   if (WEB_TOOLS.includes(call.name)) return [{ action: "web", target: text(call.input.url) || text(call.input.query), kind: "other" }]
   return [{ action: call.name, target: "", kind: "other" }]

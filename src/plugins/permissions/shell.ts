@@ -29,7 +29,9 @@
 // `unquote` puts it back with the quotes taken off, as the shell would read
 // it, and takes off double quotes that hold a `$` too. A quote left open
 // stays, so the word cannot be read as a place.
-function setQuotesAside(source: string): { text: string; inner: string[]; putBack(text: string): string; unquote(text: string): string } {
+//
+// `sure` says the text was read for sure, with none of the above met.
+function setQuotesAside(source: string): { text: string; inner: string[]; sure: boolean; putBack(text: string): string; unquote(text: string): string } {
   const quoted: string[] = []
   // What is open where the text has got to, and where in `text` it starts:
   // double quotes that are not set aside, backticks, `$(` and its kin, `${`,
@@ -117,7 +119,7 @@ function setQuotesAside(source: string): { text: string; inner: string[]; putBac
       open.pop()
       const around = open.at(-1)
       if (inside.kind === "$(") {
-        if (!inside.sums) found.push({ from: inside.from, text: text.slice(inside.from) })
+        if (!inside.sums || unsure) found.push({ from: inside.from, text: text.slice(inside.from) })
       } else if (around?.kind === "$(" && around.from === inside.from && source[at + 1] === ")" && text[around.from - 2] === "$") {
         // A bracket that opens straight after `$(` and closes straight before its `)`.
         around.sums = true
@@ -152,7 +154,7 @@ function setQuotesAside(source: string): { text: string; inner: string[]; putBac
   for (const left of open) if (left.kind === "`" || (left.kind === "$(" && !left.sums)) found.push({ from: left.from, text: text.slice(left.from) })
   const inner = found.sort((one, other) => one.from - other.from).map((each) => each.text)
   const back = (piece: string, bare: boolean) => piece.replace(/\u0000(\d+)\u0000/g, (_all, index: string) => (bare ? quoted[Number(index)]!.slice(1, -1) : quoted[Number(index)]!))
-  return { text, inner, putBack: (piece) => back(piece, false), unquote: (piece) => back(piece.replace(/"([^"'`\\]*)"/g, "$1"), true) }
+  return { text, inner, sure: !unsure, putBack: (piece) => back(piece, false), unquote: (piece) => back(piece.replace(/"([^"'`\\]*)"/g, "$1"), true) }
 }
 
 // Text in single quotes, and text in double quotes that holds no `$` and no
@@ -201,6 +203,21 @@ export function partsOf(command: string, keep?: (line: string) => boolean): stri
   const parts = pieces.map((piece) => putBack(piece.trim())).filter((piece) => piece !== "")
   return parts.length > 0 ? parts : [command.trim()]
 }
+
+// Whether a command was read for sure. It was not if it holds something
+// shells read in different ways, or that could not be told here: see
+// `setQuotesAside`. From there on it was cut at every `;`, `&` and `|`,
+// whether a quote was open or not, so one of its parts may start or end
+// inside a quote. No quote in its parts can be trusted then: text that looks
+// quoted in a part may be what the shell runs, writes to or reads.
+export function readSurely(command: string, keep?: (line: string) => boolean): boolean {
+  return setQuotesAside(withoutHeredocs(command, keep)).sure
+}
+
+// A part of a command that was not read for sure, with every quote in it
+// made a space, so that each piece of what looked quoted is a word of its
+// own, and a place it may name is found.
+export const withoutQuotes = (part: string) => part.replace(/["']/g, " ")
 
 // What ends a command: `&&`, `||`, `;`, `|`, `|&`, a new line, and an `&`
 // that is not part of a redirect such as `2>&1` or `&>file`. A `>` or `&`

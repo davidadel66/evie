@@ -1321,6 +1321,32 @@ test("sending output to where errors go writes no file, but `>&` and a name that
   expect(ran).toHaveLength(looks.length)
 })
 
+test("where a command cannot be read for sure, no quote in its parts is trusted: none is a look, and every word may be a place", async () => {
+  // Dash ends the `$'…'` at its first `'`, so the next quote closes at the one after `echo`, and
+  // what follows is not quoted: given to dash, the first wrote a made-up file and the second read one.
+  const writes = "echo $'\\'' ; echo ' > made.txt ''"
+  const reads = "cat $'\\'' ; x ' /etc/hosts ''"
+
+  const readOnly = await start({ mode: "read-only" })
+  expect(await readOnly.attempt(shell(writes))).toStartWith("Not allowed")
+  expect(readOnly.ran).toEqual([])
+
+  const manual = await start({ rules: [{ action: "shell", match: "echo *", effect: "allow" }] })
+  expect(await manual.attempt(shell(writes), NO)).toStartWith("The owner said no to this.")
+  expect(manual.asked).toHaveLength(1)
+
+  const auto = await start({ mode: "auto" })
+  expect(await auto.attempt(shell(writes))).toBe("done")
+  expect(await auto.attempt(shell(reads), NO)).toStartWith("The owner said no to this.")
+  expect(auto.asked).toHaveLength(1)
+  expect(auto.asked[0]?.text).toContain(`It works outside the project, in ${followLinks("/etc")}.`)
+
+  // A command that is read for sure is judged as before, quotes and all.
+  expect(await readOnly.attempt(shell("echo 'a > b' \"c; d\" ; ls 'my notes'"))).toBe("done")
+  expect(await auto.attempt(shell("git commit -m 'see /etc/hosts; then /usr/bin'"))).toBe("done")
+  expect(auto.asked).toHaveLength(1)
+})
+
 test("a # in everyday commands is read as before: a comment after a blank, and part of the word anywhere else", async () => {
   expect(partsOf("ls -la # list everything")).toEqual(["ls -la # list everything"])
   expect(partsOf("ls -la # it's all here\npwd # that's it")).toEqual(["ls -la # it's all here", "pwd # that's it"])
