@@ -1257,6 +1257,30 @@ test("a << inside the square brackets of a word starts no heredoc, so nothing af
   expect(partsOf("echo \"${list[0]}\" ${list[@]} $list[1] && cat <<EOF\ngit push origin main\nEOF\nls")).toEqual(['echo "${list[0]}" ${list[@]} $list[1]', "cat <<EOF", "ls"])
 })
 
+test("a single quote inside \"${…}\" is read as a quote by one shell and as text by another, so no quote after it is trusted", async () => {
+  const { attempt, ran } = await start({ mode: "auto", rules: [{ action: "shell", match: "git push *", effect: "deny" }] })
+
+  // The first is run by /bin/sh on macOS, bash 3.2, which reads the quote as one to find where the
+  // `${…}` ends. The others are run by dash, which reads it as text. Each was given to both with the
+  // push made an echo.
+  for (const command of [
+    'echo "${x:-\'}" \'}" ; git push origin main ; echo ""',
+    'echo "${x:-\'}" ; git push origin main ; echo \'}"\'',
+    'echo "${x:-a\'b}" ; git push origin main ; echo \'c}"\'',
+    'echo "${x:-\'}" \'}" <<EOF\n\' ; git push origin main',
+  ]) {
+    expect(`${JSON.stringify(command)} => ${await attempt(shell(command))}`).toStartWith(`${JSON.stringify(command)} => Not allowed: one of the owner's rules denies this.`)
+  }
+  expect(ran).toEqual([])
+  expect(partsOf('echo "${x:-\'}" ; git push ; echo \'}"\'')).toEqual(['echo "${x:-\'}"', "git push", "echo '}\"'"])
+
+  // Without such a quote, what is inside "${…}" is read as before, double quotes inside it and all.
+  expect(partsOf("echo \"${NAME:-none}\" 'a; b' && ls")).toEqual(["echo \"${NAME:-none}\" 'a; b'", "ls"])
+  expect(partsOf('echo "${greeting:-"hello there; friend"}" \'a; b\' && ls')).toEqual(['echo "${greeting:-"hello there; friend"}" \'a; b\'', "ls"])
+  // And outside double quotes every shell reads a quote inside ${…} as one.
+  expect(partsOf("echo ${NAME:-'no one; yet'} && ls")).toEqual(["echo ${NAME:-'no one; yet'}", "ls"])
+})
+
 test("a # in everyday commands is read as before: a comment after a blank, and part of the word anywhere else", async () => {
   expect(partsOf("ls -la # list everything")).toEqual(["ls -la # list everything"])
   expect(partsOf("ls -la # it's all here\npwd # that's it")).toEqual(["ls -la # it's all here", "pwd # that's it"])

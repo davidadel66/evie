@@ -84,11 +84,16 @@ function setQuotesAside(source: string): { text: string; inner: string[]; putBac
       const pattern = char === "'" ? SINGLE_QUOTED : PLAIN_DOUBLE_QUOTED
       pattern.lastIndex = at
       const whole = unsure ? undefined : pattern.exec(source)?.[0]
-      if (char === "'" && dollar === at - 1 && whole?.at(-2) === "\\") {
-        // `$'…'` ends at the first `'` with no backslash before it in bash,
-        // and at the first `'` in other shells. Where the two differ, no
-        // quote from there on is taken for one, so that nothing is hidden
-        // by either reading.
+      // Two quotes that shells read differently. `$'…'` ends at the first
+      // `'` with no backslash before it in bash, and at the first `'` in
+      // other shells. And a `'` inside a `${…}` that is inside double
+      // quotes is a quote to the bash that macOS has, which looks for its
+      // partner before the `}`, and only a character to other shells. From
+      // either on, no quote is taken for one, so that nothing is hidden by
+      // either reading.
+      const ansi = dollar === at - 1 && whole?.at(-2) === "\\"
+      const inQuotedBraces = inside?.kind === "{" && open.findLast((each) => each.kind === '"' || each.kind === "$(" || each.kind === "`")?.kind === '"'
+      if (char === "'" && (ansi || inQuotedBraces)) {
         unsure = true
         text += char
       } else if (whole !== undefined) {
@@ -613,8 +618,12 @@ export function withoutHeredocs(command: string, keep: (line: string) => boolean
       if (char === '"') open.pop()
     } else if (char === "'" || char === '"') {
       // `$'…'` ends at the first `'` with no backslash before it in bash,
-      // and at the first `'` in other shells.
-      if (char === "'" && command[at - 1] === "$" && command[command.indexOf("'", at + 1) - 1] === "\\") doubt()
+      // and at the first `'` in other shells. And a `'` inside a `${…}`
+      // that is inside double quotes is a quote to some shells and only a
+      // character to others.
+      const ansi = command[at - 1] === "$" && command[command.indexOf("'", at + 1) - 1] === "\\"
+      const inQuotedBraces = inside === "}" && open.findLast((each) => each === '"' || each === "$(" || each === "`") === '"'
+      if (char === "'" && (ansi || inQuotedBraces)) doubt()
       open.push(char)
     } else if (char === ")" && inside === "$(") {
       open.pop()

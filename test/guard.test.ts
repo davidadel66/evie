@@ -276,6 +276,23 @@ test("a heredoc that is waiting for its text when the reading becomes unsure hid
   expect(await shell(command)).toBe("reached the tool")
 })
 
+test("a single quote inside \"${…}\", which shells read in two ways, hides nothing after it from the guard", async () => {
+  const made = await toolProject([standIns, guard()])
+  stop = made.run.stop
+  const general = await made.run.evie.send({ type: "open_session" })
+
+  // dash reads the quote as text, so the `<<` is inside the quote that follows, and the last command is run.
+  for (const hidden of ["sudo ls", "git reset --hard", "cat ~/.ssh/id_rsa"]) {
+    const command = `echo "\${x:-'}" '}" <<EOF\n' ; ${hidden}`
+    expect(`${JSON.stringify(command)} => ${await made.call("shell", { command })}`).toStartWith(`${JSON.stringify(command)} => Blocked by the guard:`)
+  }
+  // A private folder named from the home folder, in text only one of the two readings takes for quoted.
+  for (const command of ['echo "${x:-\'}" ; cat .ssh/id_rsa ; echo \'}"\'', 'echo "${x:-\'}" \'}" ; cat .ssh/id_rsa ; echo ""']) {
+    expect(`${command} => ${await made.call("shell", { command }, general.session)}`).toStartWith(`${command} => Blocked by the guard:`)
+  }
+  expect(await made.call("shell", { command: 'echo "${NAME:-none}" "${list[0]:-"no; one"}"' }, general.session)).toBe("reached the tool")
+})
+
 test("a << inside the square brackets of a word hides nothing after it from the guard", async () => {
   const { shell } = await project()
 
